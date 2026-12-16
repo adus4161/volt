@@ -1,0 +1,4024 @@
+<!DOCTYPE html>
+<html lang="tr">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>VOLT — Neon Koşucu</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <style>
+.volt-bg {
+  background:
+    radial-gradient(ellipse at 50% -10%, #1b0438 0%, #0a0118 55%, #05010d 100%);
+  color: #fff;
+  min-height: 100vh;
+}
+
+.volt-grid {
+  background-image:
+    linear-gradient(rgba(255, 43, 214, 0.09) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(255, 43, 214, 0.09) 1px, transparent 1px);
+  background-size: 44px 44px;
+}
+
+.volt-title {
+  text-shadow:
+    0 0 8px rgba(255, 43, 214, 0.8),
+    0 0 26px rgba(255, 43, 214, 0.5),
+    0 0 52px rgba(0, 229, 255, 0.35);
+}
+
+.touch-only {
+  display: none;
+}
+
+@media (pointer: coarse) {
+  .touch-only {
+    display: flex;
+  }
+}
+
+    </style>
+    <!-- Bulut puan tablosu (isteğe bağlı):
+         Firebase konsolundan projectId ve apiKey değerlerini aşağıya yazın.
+         Boş bırakırsanız oyun tamamen yerel çalışır, skorlar tarayıcıda saklanır.
+         Örnek: window.VOLT_FIREBASE = { projectId: "volt-oyun", apiKey: "AIzaSy..." }; -->
+    <script>window.VOLT_FIREBASE = null;</script>
+    <script crossorigin src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
+    <script crossorigin src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
+    <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+  </head>
+  <body class="bg-[#05010f] text-white">
+    <div id="root"></div>
+    <script type="text/babel" data-presets="react">
+// Parça sistemi: yuvalar, nadirlikler, prosedürel ekipman üretimi
+
+function seeded(seed) {
+  let s = (seed >>> 0) || 1;
+  return () => {
+    s = (s * 1664525 + 1013904223) >>> 0;
+    return s / 4294967296;
+  };
+}
+
+const SLOTS = [
+  {
+    id: "boots",
+    name: "Botlar",
+    bases: ["Hız", "Titrek", "Volt", "Neon", "Rüzgar"],
+    suffix: "Botu",
+  },
+  {
+    id: "core",
+    name: "Çekirdek",
+    bases: ["Enerji", "Plazma", "Yıldız", "Kor"],
+    suffix: "Çekirdeği",
+  },
+  {
+    id: "visor",
+    name: "Vizör",
+    bases: ["Şahin", "Gece", "Avcı", "Piksel"],
+    suffix: "Vizörü",
+  },
+  {
+    id: "gen",
+    name: "Gen",
+    bases: ["Fırtına", "Kobra", "Çelik", "Bulut"],
+    suffix: "Geni",
+  },
+];
+
+const RARITIES = {
+  common: { id: "common", name: "Sıradan", color: "#9aa0b5", statCount: 1, volt: 12 },
+  neon: { id: "neon", name: "Neon", color: "#00e5ff", statCount: 2, volt: 30 },
+  legend: { id: "legend", name: "Efsane", color: "#ffd166", statCount: 3, volt: 80 },
+};
+
+const STAT_POOL = [
+  {
+    id: "speed",
+    label: "Hız",
+    roll: (rnd, m) => 3 + Math.round(rnd() * 3 * m),
+    text: (v) => "+" + v + " hız",
+  },
+  {
+    id: "jump",
+    label: "Zıplama",
+    roll: (rnd, m) => 10 + Math.round(rnd() * 10 * m),
+    text: (v) => "+" + v + " zıplama",
+  },
+  {
+    id: "hearts",
+    label: "Can",
+    roll: (rnd, m) => (m >= 2 && rnd() < 0.35 ? 2 : 1),
+    text: (v) => "+" + v + " can",
+  },
+  {
+    id: "orbBonus",
+    label: "Volt",
+    roll: (rnd, m) => 8 + Math.round(rnd() * 7 * m),
+    text: (v) => "+" + v + "% volt",
+  },
+  {
+    id: "dashCd",
+    label: "Atılma",
+    roll: (rnd, m) => Math.round((0.1 + rnd() * 0.15 * m) * 100) / 100,
+    text: (v) => "-" + v.toFixed(2) + "s atılma bekleme",
+  },
+];
+
+function rarityMul(rar) {
+  if (rar === "legend") return 2;
+  if (rar === "neon") return 1.4;
+  return 1;
+}
+
+function rollRarity(rnd, weights) {
+  const entries = Object.entries(weights);
+  const total = entries.reduce((acc, [k, w]) => acc + w, 0);
+  let roll = rnd() * total;
+  for (let i = 0; i < entries.length; i += 1) {
+    roll -= entries[i][1];
+    if (roll <= 0) return entries[i][0];
+  }
+  return entries[entries.length - 1][0];
+}
+
+let uidCounter = 0;
+
+function genItem(rnd, forcedRarity) {
+  const rar = forcedRarity || rollRarity(rnd, { common: 62, neon: 30, legend: 8 });
+  const slot = SLOTS[Math.floor(rnd() * SLOTS.length)];
+  const m = rarityMul(rar);
+  const pool = STAT_POOL.slice();
+  const bonuses = {};
+  const count = RARITIES[rar].statCount;
+  for (let i = 0; i < count && pool.length > 0; i += 1) {
+    const st = pool.splice(Math.floor(rnd() * pool.length), 1)[0];
+    bonuses[st.id] = st.roll(rnd, m);
+  }
+  const base = slot.bases[Math.floor(rnd() * slot.bases.length)];
+  uidCounter += 1;
+  return {
+    uid: "it_" + uidCounter + "_" + Math.floor(rnd() * 1e9).toString(36),
+    slot: slot.id,
+    name: base + " " + slot.suffix,
+    rarity: rar,
+    bonuses,
+  };
+}
+
+function itemTexts(item) {
+  return Object.entries(item.bonuses).map(([k, v]) => {
+    const st = STAT_POOL.find((s) => s.id === k);
+    return st ? st.text(v) : k + " " + v;
+  });
+}
+
+function aggregateBonuses(equipped, items) {
+  const out = { speed: 0, jump: 0, hearts: 0, orbBonus: 0, dashCd: 0 };
+  const eq = equipped || {};
+  ["boots", "core", "visor", "gen"].forEach((slotId) => {
+    const uid = eq[slotId];
+    if (!uid) return;
+    const it = (items || []).find((i) => i && i.uid === uid);
+    if (!it) return;
+    Object.entries(it.bonuses || {}).forEach(([k, v]) => {
+      out[k] = (out[k] || 0) + v;
+    });
+  });
+  return out;
+}
+
+const CHESTS = [
+  {
+    id: "hurda",
+    name: "Hurda Kutusu",
+    desc: "Ucuz parçalar: çoğunlukla Sıradan, bazen Neon.",
+    cost: 25,
+    weights: { common: 70, neon: 27, legend: 3 },
+  },
+  {
+    id: "neon",
+    name: "Neon Kutusu",
+    desc: "Kaliteli parçalar: Neon ve üstü garanti.",
+    cost: 70,
+    weights: { neon: 72, legend: 28 },
+  },
+];
+
+function sellValue(item) {
+  return RARITIES[item.rarity] ? RARITIES[item.rarity].volt : 10;
+}
+
+
+// Basit WebAudio ses motoru: dosya yok, her ses sentezlenir
+let ctx = null;
+let master = null;
+let muted = false;
+let music = null; // { timer, step, nextTime }
+
+function ac() {
+  if (!ctx) {
+    const AC = window.AudioContext;
+    if (!AC) return null;
+    try {
+      ctx = new AC();
+      master = ctx.createGain();
+      master.gain.value = muted ? 0 : 0.5;
+      master.connect(ctx.destination);
+    } catch (err) {
+      return null;
+    }
+  }
+  if (ctx && ctx.state === "suspended") {
+    // resume() promise döndürür: reddi yakalanmazsa uygulamayı çökertir
+    try {
+      const r = ctx.resume();
+      if (r && typeof r.catch === "function") {
+        r.catch(() => {});
+      }
+    } catch (err) {
+      /* sessizce geç */
+    }
+  }
+  return ctx;
+}
+
+function tone(freq, dur, type, vol, slide, when) {
+  const c = ac();
+  if (!c || muted) return;
+  const t = when || c.currentTime;
+  const o = c.createOscillator();
+  const g = c.createGain();
+  o.type = type || "square";
+  o.frequency.setValueAtTime(freq, t);
+  if (slide) {
+    o.frequency.exponentialRampToValueAtTime(Math.max(30, slide), t + dur);
+  }
+  g.gain.setValueAtTime(vol || 0.2, t);
+  g.gain.exponentialRampToValueAtTime(0.001, t + dur);
+  o.connect(g);
+  g.connect(master);
+  o.start(t);
+  o.stop(t + dur + 0.02);
+}
+
+function sfx(name, extra) {
+  if (muted) return;
+  const c = ac();
+  if (!c) return;
+  const now = c.currentTime;
+  const k = extra || 0;
+  if (name === "jump") {
+    tone(240, 0.12, "square", 0.11, 520);
+  } else if (name === "double") {
+    tone(320, 0.12, "square", 0.11, 660);
+  } else if (name === "dash") {
+    tone(140, 0.16, "sawtooth", 0.13, 720);
+  } else if (name === "orb") {
+    tone(760 + (k % 5) * 60, 0.09, "sine", 0.09, 1180 + (k % 5) * 60);
+  } else if (name === "stomp") {
+    tone(230, 0.13, "square", 0.15, 70);
+  } else if (name === "hurt") {
+    tone(180, 0.25, "sawtooth", 0.17, 50);
+  } else if (name === "guardian") {
+    tone(150, 0.2, "sawtooth", 0.18, 60);
+    tone(520, 0.12, "square", 0.09, 230, now + 0.05);
+  } else if (name === "guardianDie") {
+    tone(120, 0.4, "sawtooth", 0.2, 40);
+    tone(660, 0.25, "square", 0.09, 990, now + 0.1);
+  } else if (name === "heart") {
+    tone(520, 0.14, "sine", 0.15, 780);
+    tone(780, 0.18, "sine", 0.11, 1040, now + 0.1);
+  } else if (name === "portal") {
+    tone(523, 0.13, "square", 0.1);
+    tone(659, 0.13, "square", 0.1, null, now + 0.09);
+    tone(784, 0.13, "square", 0.1, null, now + 0.18);
+    tone(1047, 0.22, "square", 0.1, null, now + 0.27);
+  } else if (name === "death") {
+    tone(300, 0.3, "sawtooth", 0.15, 70);
+    tone(150, 0.5, "sawtooth", 0.15, 35, now + 0.25);
+  } else if (name === "combo") {
+    tone(500 + k * 90, 0.1, "square", 0.12, 700 + k * 90);
+  } else if (name === "chest") {
+    tone(392, 0.12, "square", 0.1);
+    tone(523, 0.18, "square", 0.1, null, now + 0.1);
+  } else if (name === "levelup") {
+    tone(440, 0.12, "square", 0.11);
+    tone(554, 0.12, "square", 0.11, null, now + 0.1);
+    tone(659, 0.2, "square", 0.11, null, now + 0.2);
+  } else if (name === "powerup") {
+    tone(392, 0.1, "square", 0.11, 784);
+    tone(587, 0.16, "square", 0.11, 1175, now + 0.08);
+  } else if (name === "shield") {
+    tone(880, 0.14, "triangle", 0.16, 240);
+    tone(440, 0.2, "triangle", 0.1, 160, now + 0.06);
+  } else if (name === "cache") {
+    tone(660, 0.08, "sine", 0.1, 990);
+    tone(990, 0.12, "sine", 0.1, 1320, now + 0.07);
+    tone(1320, 0.18, "sine", 0.1, 1760, now + 0.15);
+  } else if (name === "ghost") {
+    tone(200, 0.3, "sine", 0.08, 90);
+  } else if (name === "boss") {
+    tone(90, 0.35, "sawtooth", 0.2, 45);
+    tone(180, 0.2, "square", 0.12, 80, now + 0.06);
+  } else if (name === "bossDie") {
+    tone(70, 0.55, "sawtooth", 0.22, 30);
+    tone(440, 0.3, "square", 0.1, 110, now + 0.15);
+    tone(660, 0.35, "square", 0.1, 165, now + 0.3);
+  }
+}
+
+// --- müzik: basit 4 akorlu sentez dalgası döngüsü ---
+const ROOTS = [110, 87.31, 130.81, 98]; // Am F C G
+const CHORDS = [
+  [220, 261.63, 329.63],
+  [174.61, 220, 261.63],
+  [261.63, 329.63, 392],
+  [196, 246.94, 293.66],
+];
+
+function scheduleStep(step, t) {
+  const bar = Math.floor(step / 16) % 4;
+  const s16 = step % 16;
+  if (s16 % 4 === 0) {
+    tone(62, 0.11, "square", 0.045, 32, t); // davul
+  }
+  if (s16 % 2 === 0) {
+    tone(ROOTS[bar] / 2, 0.15, "sawtooth", 0.035, null, t); // bas
+  }
+  tone(CHORDS[bar][(step * 2) % 3] * 2, 0.1, "triangle", 0.02, null, t); // arp
+}
+
+function startMusic() {
+  const c = ac();
+  if (!c || muted || music) return;
+  music = { step: 0, nextTime: c.currentTime + 0.1, timer: 0 };
+  music.timer = setInterval(() => {
+    const cc = ac();
+    if (!cc || !music) return;
+    while (music.nextTime < cc.currentTime + 0.18) {
+      scheduleStep(music.step, music.nextTime);
+      music.step = (music.step + 1) % 64;
+      music.nextTime += 0.16;
+    }
+  }, 50);
+}
+
+function stopMusic() {
+  if (music) {
+    clearInterval(music.timer);
+    music = null;
+  }
+}
+
+function setMuted(m) {
+  muted = m;
+  if (master) {
+    master.gain.value = m ? 0 : 0.5;
+  }
+  if (m) {
+    stopMusic();
+  }
+}
+
+function isMuted() {
+  return muted;
+}
+
+
+
+
+const W = 960;
+const H = 540;
+const GROUND_Y = 470;
+const GRAV = 1600;
+
+// Sektör temaları: sırayla döner (1: neon, 2: buz, 3: lav, 4: fırtına, 5: neon...)
+const THEMES = [
+  {
+    id: "neon",
+    name: "Neon Şehir",
+    desc: "klasik neon parkur",
+    skyTop: "#1b0438",
+    skyMid: "#12042e",
+    skyBot: "#05010d",
+    sun: "#ff2bd6",
+    sunDark: "#12042e",
+    grid: "rgba(0,229,255,0.12)",
+    ground: "#00e5ff",
+    float: "#ff2bd6",
+    spike: "#ff2b5e",
+    orb: "#00e5ff",
+    weather: null,
+    guardianName: "VOLT MUHAFIZI",
+    guardianColor: "#ff2bd6",
+  },
+  {
+    id: "ice",
+    name: "Buz Vadisi",
+    desc: "buzda kayarsın: durmak zor",
+    skyTop: "#0a1a3a",
+    skyMid: "#0e2c54",
+    skyBot: "#050d1c",
+    sun: "#bfe8ff",
+    sunDark: "#0e2c54",
+    grid: "rgba(191,232,255,0.10)",
+    ground: "#9be8ff",
+    float: "#7fd4ff",
+    spike: "#e0f4ff",
+    orb: "#dff6ff",
+    weather: "snow",
+    ice: true,
+    guardianName: "BUZ MUHAFIZI",
+    guardianColor: "#9be8ff",
+  },
+  {
+    id: "lava",
+    name: "Lav Mağarası",
+    desc: "lav altta: dikenli yaratıklara dikkat",
+    skyTop: "#2b0a0a",
+    skyMid: "#1a0404",
+    skyBot: "#0a0101",
+    sun: "#ff7b2b",
+    sunDark: "#1a0404",
+    grid: "rgba(255,123,43,0.10)",
+    ground: "#ff7b2b",
+    float: "#ffb02b",
+    spike: "#ff3b2b",
+    orb: "#ffb02b",
+    weather: "ember",
+    guardianName: "LAV MUHAFIZI",
+    guardianColor: "#ff7b2b",
+  },
+  {
+    id: "storm",
+    name: "Fırtına Gecesi",
+    desc: "rüzgar havada sürükler",
+    skyTop: "#1a1040",
+    skyMid: "#120a2e",
+    skyBot: "#060312",
+    sun: "#b967ff",
+    sunDark: "#120a2e",
+    grid: "rgba(185,103,255,0.10)",
+    ground: "#b967ff",
+    float: "#8f7bff",
+    spike: "#ff2bd6",
+    orb: "#b967ff",
+    weather: "storm",
+    guardianName: "FIRTINA MUHAFIZI",
+    guardianColor: "#b967ff",
+  },
+  {
+    id: "void",
+    name: "Kuantum Boşluğu",
+    desc: "hayaletler gezinir: her muhafız sektörü burada biter",
+    skyTop: "#0d0221",
+    skyMid: "#1a0630",
+    skyBot: "#030108",
+    sun: "#e8d5ff",
+    sunDark: "#1a0630",
+    grid: "rgba(232,213,255,0.08)",
+    ground: "#cbb3ff",
+    float: "#8f7bff",
+    spike: "#ff2bd6",
+    orb: "#e8d5ff",
+    weather: "void",
+    guardianName: "BOŞLUK MUHAFIZI",
+    guardianColor: "#cbb3ff",
+  },
+];
+
+// Temel düşman ölçüleri (Platformer ile aynı kurallar)
+function pickEnemyType(rnd, themeId, sector) {
+  const roll = rnd();
+  if (themeId === "void") {
+    if (roll < 0.45) return "ghost";
+    if (roll < 0.75) return "slime";
+    return "hopper";
+  }
+  if (themeId === "ice") {
+    return roll < 0.6 ? "hopper" : "slime";
+  }
+  if (themeId === "lava") {
+    return roll < 0.55 ? "spiky" : "slime";
+  }
+  if (themeId === "storm") {
+    if (roll < 0.4) return "slime";
+    if (roll < 0.7) return "hopper";
+    return "spiky";
+  }
+  // neon: ilk sektörlerde klasik, sonra zıpzıp ve hayalet katılır
+  if (sector < 3) return "slime";
+  if (roll < 0.22) return "ghost";
+  return roll < 0.6 ? "slime" : "hopper";
+}
+
+// Sektör üretimi: her sektör tohumlu (aynı sektör her oyuncuda aynı dünya)
+function genLevel(sector) {
+  const rnd = seeded(sector * 7919 + 13);
+  const diff = Math.min(sector / 8, 1); // 0..1 zorluk eğrisi
+  const theme = THEMES[(sector - 1) % THEMES.length];
+
+  const platforms = [{ x: 0, y: GROUND_Y, w: 420, h: 24, ice: !!theme.ice }];
+  const spikes = [];
+  const enemies = [];
+  const orbs = [];
+
+  const maxX = 2600 + sector * 260;
+  let x = 420;
+
+  while (x < maxX) {
+    // boşluk: tek zıplamayla her zaman aşılabilir (zıplama menzili ~170px+)
+    const gap = Math.min(80 + rnd() * (40 + diff * 80), 145);
+    x += gap;
+
+    // ana zemin platformu: zemin yolu asla kesintisiz olmalı
+    const w = 160 + rnd() * 280;
+    platforms.push({ x, y: GROUND_Y, w, h: 24, ice: !!theme.ice });
+
+    // bonus taşan platform (zeminin üstünde; üzerine çıkıp ödül toplanır)
+    const isFloat = rnd() < 0.28 + diff * 0.18;
+    let fy = 0;
+    if (isFloat) {
+      fy = GROUND_Y - (60 + Math.floor(rnd() * 2) * 40); // 60 veya 100: tek zıplamayla çıkılabilir
+      platforms.push({
+        x: x + 20,
+        y: fy,
+        w: Math.min(150, w - 40),
+        h: 24,
+        float: true,
+        ice: !!theme.ice,
+      });
+    }
+
+    // düşmanlar: tema havuzundan (dikenli seçildiyse bu platforma diken koyma:
+    // dikenli üstünden atlanır, dibinde diken haksız olur)
+    const enemyChance = 0.3 + diff * 0.4;
+    let hasSpiky = false;
+    if (rnd() < enemyChance) {
+      if (isFloat) {
+        enemies.push({
+          type: "drone",
+          x: x + w / 2,
+          y: fy - 100,
+          baseY: fy - 100,
+          phase: rnd() * 6,
+          amp: 22,
+          dead: false,
+        });
+      } else {
+        const kind = pickEnemyType(rnd, theme.id, sector);
+        const baseX = x + w / 2;
+        const range = Math.max(30, w / 2 - 26);
+        hasSpiky = kind === "spiky";
+        if (kind === "hopper") {
+          enemies.push({
+            type: "hopper",
+            x: baseX,
+            y: GROUND_Y,
+            baseX,
+            range,
+            vx: 0,
+            vy: 0,
+            grounded: true,
+            hopT: Math.max(0.45, 0.8 + rnd() * 0.8 - diff * 0.3),
+            spd: 165 + Math.floor(diff * 45),
+            dead: false,
+          });
+        } else if (kind === "ghost") {
+          enemies.push({
+            type: "ghost",
+            x: baseX,
+            y: GROUND_Y - 130,
+            baseY: GROUND_Y - 130,
+            baseX,
+            phase: rnd() * 6,
+            amp: 16,
+            dead: false,
+          });
+        } else if (kind === "spiky") {
+          enemies.push({
+            type: "spiky",
+            x: baseX,
+            y: GROUND_Y,
+            baseX,
+            range,
+            dir: rnd() < 0.5 ? 1 : -1,
+            spd: 60 + Math.floor(diff * 28),
+            dead: false,
+          });
+        } else {
+          enemies.push({
+            type: "slime",
+            x: baseX,
+            y: GROUND_Y,
+            baseX,
+            range,
+            dir: rnd() < 0.5 ? 1 : -1,
+            spd: 46 + Math.floor(diff * 26),
+            dead: false,
+          });
+        }
+      }
+    }
+
+    // dikenler (zeminde); lav mağarasında daha sık
+    const spikeChance = theme.id === "lava" ? 0.32 + diff * 0.45 : 0.22 + diff * 0.4;
+    if (!hasSpiky && w > 220 && rnd() < spikeChance) {
+      const sw = 60;
+      const sx = x + 60 + rnd() * (w - 130 - sw);
+      spikes.push({ x: sx, y: GROUND_Y - 16, w: sw, h: 16 });
+    }
+
+    // küreler: zemin platform üstü
+    const orbCount = 2 + Math.floor(rnd() * 3);
+    for (let i = 0; i < orbCount; i += 1) {
+      orbs.push({
+        x: x + ((i + 0.5) * w) / orbCount,
+        y: GROUND_Y - 55 - rnd() * 35,
+        taken: false,
+      });
+    }
+    // bonus platform üstü küre
+    if (isFloat) {
+      orbs.push({ x: x + 20 + Math.min(150, w - 40) / 2, y: fy - 45, taken: false });
+    }
+    // boşluk yayı
+    const arc = Math.max(2, Math.floor(gap / 50));
+    for (let i = 1; i < arc; i += 1) {
+      const t = i / arc;
+      orbs.push({
+        x: x - gap + t * gap,
+        y: GROUND_Y - 70 - Math.sin(t * Math.PI) * 80,
+        taken: false,
+      });
+    }
+
+    x += w;
+  }
+
+  // final platformu + portal
+  x += 130;
+  platforms.push({ x, y: GROUND_Y, w: 380, h: 24, ice: !!theme.ice });
+  // kalp çekirdeği: parkur ortasında tek seferlik can yenileme
+  const heartsUp = [];
+  const midTarget = (2600 + sector * 260) * 0.55;
+  const groundPlats = platforms.filter((p) => !p.float);
+  let heartPlat = null;
+  for (const gp of groundPlats) {
+    if (gp.x + gp.w / 2 >= midTarget) {
+      heartPlat = gp;
+      break;
+    }
+  }
+  if (!heartPlat && groundPlats.length > 0) {
+    heartPlat = groundPlats[groundPlats.length - 1];
+  }
+  if (heartPlat && heartPlat.w >= 120) {
+    heartsUp.push({
+      x: heartPlat.x + heartPlat.w / 2,
+      y: GROUND_Y - 78,
+      taken: false,
+    });
+  }
+
+  // gizli volt deposu: parkurun son çeyreğinde tek seferlik +8 ◍
+  const caches = [];
+  const cacheTarget = maxX * 0.78;
+  let cachePlat = null;
+  for (const gp of groundPlats) {
+    if (gp.x + gp.w / 2 >= cacheTarget) {
+      cachePlat = gp;
+      break;
+    }
+  }
+  if (cachePlat && cachePlat.w >= 120) {
+    caches.push({
+      x: cachePlat.x + cachePlat.w / 2,
+      y: GROUND_Y - 60,
+      taken: false,
+    });
+  }
+
+  // güçlendirmeler: parkura 1-2 adet (kalkan / mıknatıs / hız)
+  const powerups = [];
+  const pwTypes = ["shield", "magnet", "boost", "orb2"];
+  const pwCount = rnd() < 0.7 ? 2 : 1;
+  const pwCands = platforms.filter(
+    (cp) =>
+      !cp.float &&
+      cp.w >= 180 &&
+      cp.x > 300 &&
+      cp.x + cp.w < maxX - 200 &&
+      cp !== heartPlat &&
+      cp !== cachePlat
+  );
+  for (let i = 0; i < pwCount && pwCands.length > 0; i += 1) {
+    const pi = Math.floor(rnd() * pwCands.length);
+    const cp = pwCands.splice(pi, 1)[0];
+    powerups.push({
+      x: cp.x + cp.w / 2,
+      y: GROUND_Y - 66,
+      type: pwTypes[Math.floor(rnd() * pwTypes.length)],
+      taken: false,
+    });
+  }
+
+  const guardian =
+    sector % 5 === 0
+      ? {
+          type: "guardian",
+          boss: sector % 10 === 0,
+          x: x + 190,
+          y: GROUND_Y,
+          baseX: x + 190,
+          range: sector % 10 === 0 ? 150 : 90,
+          dir: 1,
+          hp: sector % 10 === 0 ? Math.min(7, 3 + Math.floor(sector / 10)) : 3,
+          maxHp: sector % 10 === 0 ? Math.min(7, 3 + Math.floor(sector / 10)) : 3,
+          spd: sector % 10 === 0 ? 96 : 58,
+          hitFlash: 0,
+          dead: false,
+        }
+      : null;
+  const portal = { x: x + 310, y: GROUND_Y - 64 };
+
+  return {
+    sector,
+    theme,
+    platforms,
+    spikes,
+    enemies,
+    orbs,
+    hearts: heartsUp,
+    powerups,
+    caches,
+    guardian,
+    portal,
+    length: x + 380,
+  };
+}
+
+
+
+
+const SAVE_KEY = "volt-save-v1";
+const BOARD_KEY = "volt-board-v1";
+
+const PLAYER_COLORS = ["#ff2bd6", "#00e5ff", "#39ff88", "#ffd166", "#b967ff"];
+
+function xpNeeded(level) {
+  return 50 + level * 35;
+}
+
+function computeDerived(save) {
+  if (!save) {
+    return {
+      maxHearts: 3,
+      speed: 220,
+      jumpVel: 620,
+      canDouble: false,
+      canDash: false,
+      canGlide: false,
+      canAirDash: false,
+      dashCd: 1.6,
+      orbMul: 1,
+    };
+  }
+  const b = aggregateBonuses(save.equipped, save.items);
+  return {
+    maxHearts: 3 + b.hearts + Math.floor(save.level / 5),
+    speed: 220 + save.level * 3 + b.speed,
+    jumpVel: 620 + b.jump,
+    canDouble: save.level >= 3,
+    canDash: save.level >= 2,
+    canGlide: save.level >= 4,
+    canAirDash: save.level >= 6,
+    dashCd: Math.max(0.7, 1.6 - b.dashCd),
+    orbMul: 1 + b.orbBonus / 100,
+  };
+}
+
+function newSave(name, color) {
+  return {
+    name,
+    color,
+    level: 1,
+    xp: 0,
+    sector: 1,
+    volt: 0,
+    items: [],
+    equipped: { boots: null, core: null, visor: null, gen: null },
+    stats: {
+      runs: 0,
+      orbs: 0,
+      stomps: 0,
+      guardianKills: 0,
+      bestCombo: 0,
+      bestEndless: 0,
+    },
+    settings: { sound: true },
+    lastSeen: Date.now(),
+  };
+}
+
+function migrate(save) {
+  const eq = save.equipped || {};
+  return {
+    ...save,
+    level: typeof save.level === "number" ? save.level : 1,
+    xp: typeof save.xp === "number" ? save.xp : 0,
+    sector: typeof save.sector === "number" ? save.sector : 1,
+    volt: typeof save.volt === "number" ? save.volt : 0,
+    items: Array.isArray(save.items) ? save.items : [],
+    equipped: {
+      boots: eq.boots || null,
+      core: eq.core || null,
+      visor: eq.visor || null,
+      gen: eq.gen || null,
+    },
+    stats: {
+      runs: save.stats && typeof save.stats.runs === "number" ? save.stats.runs : 0,
+      orbs: save.stats && typeof save.stats.orbs === "number" ? save.stats.orbs : 0,
+      stomps: save.stats && typeof save.stats.stomps === "number" ? save.stats.stomps : 0,
+      guardianKills:
+        save.stats && typeof save.stats.guardianKills === "number"
+          ? save.stats.guardianKills
+          : 0,
+      bestCombo:
+        save.stats && typeof save.stats.bestCombo === "number" ? save.stats.bestCombo : 0,
+      bestEndless:
+        save.stats && typeof save.stats.bestEndless === "number"
+          ? save.stats.bestEndless
+          : 0,
+    },
+    settings: {
+      sound: save.settings ? save.settings.sound !== false : true,
+    },
+    lastSeen: typeof save.lastSeen === "number" ? save.lastSeen : Date.now(),
+  };
+}
+
+function loadSave() {
+  try {
+    const raw = localStorage.getItem(SAVE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed.name !== "string") return null;
+    return migrate(parsed);
+  } catch (err) {
+    return null;
+  }
+}
+
+function persistSave(save) {
+  try {
+    localStorage.setItem(SAVE_KEY, JSON.stringify(save));
+  } catch (err) {
+    /* sandbox iframe localStorage engelleyebilir; sessizce geç */
+  }
+}
+
+// --- puan tablosu: aynı tarayıcıda tüm kahramanların sıralaması ---
+let boardFallback = null; // localStorage engelliyse oturum içi yedek
+
+function playerScore(save) {
+  if (!save) return 0;
+  const st = save.stats || {};
+  return (
+    (save.volt || 0) +
+    (save.level || 1) * 100 +
+    (st.orbs || 0) +
+    (st.bestEndless || 0) * 50 +
+    (st.guardianKills || 0) * 25 +
+    (st.bestCombo || 0) * 10
+  );
+}
+
+function loadBoard() {
+  if (boardFallback) return boardFallback;
+  try {
+    const raw = localStorage.getItem(BOARD_KEY);
+    const parsed = raw ? JSON.parse(raw) : [];
+    return Array.isArray(parsed) ? parsed : [];
+  } catch (err) {
+    return [];
+  }
+}
+
+function persistBoard(board) {
+  boardFallback = board;
+  try {
+    localStorage.setItem(BOARD_KEY, JSON.stringify(board));
+  } catch (err) {
+    /* sessizce geç */
+  }
+}
+
+function syncBoard(save) {
+  if (!save || typeof save.name !== "string" || !save.name.trim()) return loadBoard();
+  const board = loadBoard();
+  const entry = {
+    name: save.name,
+    color: save.color,
+    level: save.level,
+    sector: save.sector,
+    score: playerScore(save),
+    bestEndless: (save.stats && save.stats.bestEndless) || 0,
+    bestCombo: (save.stats && save.stats.bestCombo) || 0,
+    volt: save.volt || 0,
+    champion: save.sector > 30,
+  };
+  const idx = board.findIndex((e) => e.name === entry.name);
+  if (idx >= 0) {
+    board[idx] = entry;
+  } else {
+    board.push(entry);
+  }
+  board.sort((a, b) => (b.score || 0) - (a.score || 0));
+  const trimmed = board.slice(0, 20);
+  persistBoard(trimmed);
+  return trimmed;
+}
+
+function boardRank(name) {
+  const idx = loadBoard().findIndex((e) => e.name === name);
+  return idx >= 0 ? idx + 1 : null;
+}
+
+// --- kahraman profilleri: her isim kendi kaydıyla oynar ---
+const PROFILES_KEY = "volt-profiles-v1";
+let profilesFallback = null; // localStorage engelliyse oturum içi yedek
+
+function loadProfiles() {
+  if (profilesFallback) return profilesFallback;
+  try {
+    const raw = localStorage.getItem(PROFILES_KEY);
+    const parsed = raw ? JSON.parse(raw) : {};
+    return parsed && typeof parsed === "object" ? parsed : {};
+  } catch (err) {
+    return {};
+  }
+}
+
+function persistProfiles(all) {
+  profilesFallback = all;
+  try {
+    localStorage.setItem(PROFILES_KEY, JSON.stringify(all));
+  } catch (err) {
+    /* sessizce geç */
+  }
+}
+
+function saveProfile(save) {
+  if (!save || typeof save.name !== "string" || !save.name.trim()) return;
+  const all = loadProfiles();
+  all[save.name] = save;
+  persistProfiles(all);
+}
+
+function loadProfile(name) {
+  const p = loadProfiles()[name];
+  return p && typeof p.name === "string" ? migrate(p) : null;
+}
+
+function listProfiles() {
+  const all = loadProfiles();
+  return Object.keys(all)
+    .map((k) => all[k])
+    .filter((p) => p && typeof p.name === "string")
+    .sort((a, b) => playerScore(b) - playerScore(a));
+}
+
+function grantXp(save, xp) {
+  const next = { ...save, xp: save.xp + xp };
+  let levelsGained = 0;
+  while (next.xp >= xpNeeded(next.level)) {
+    next.xp -= xpNeeded(next.level);
+    next.level += 1;
+    levelsGained += 1;
+  }
+  return { save: next, levelsGained };
+}
+
+function applyRunResult(save, res) {
+  // res: { completed, orbs, guardianKilled, kills, bestCombo, endless, chain }
+  const d = computeDerived(save);
+  const isEndless = !!res.endless;
+  const volt = Math.round(res.orbs * (res.completed ? 1 : 0.5) * d.orbMul * (isEndless ? 1.25 : 1));
+  const xp =
+    save.sector * 25 + (res.completed ? 30 : 0) + Math.round(res.orbs * 0.2) +
+    (isEndless ? res.chain * 10 : 0);
+
+  let next = { ...save, volt: save.volt + volt };
+  const g = grantXp(next, xp);
+  next = g.save;
+  if (res.completed && !isEndless) {
+    next = { ...next, sector: save.sector + 1 };
+  }
+
+  // kayıt istatistikleri
+  const stats = {
+    ...next.stats,
+    runs: (next.stats.runs || 0) + 1,
+    orbs: (next.stats.orbs || 0) + res.orbs,
+    stomps: (next.stats.stomps || 0) + (res.kills || 0),
+    guardianKills: (next.stats.guardianKills || 0) + (res.guardianKilled ? 1 : 0),
+    bestCombo: Math.max(next.stats.bestCombo || 0, res.bestCombo || 0),
+  };
+  if (isEndless) {
+    stats.bestEndless = Math.max(next.stats.bestEndless || 0, res.chain || 0);
+  }
+  next = { ...next, stats };
+
+  let item = null;
+  if (res.guardianKilled) {
+    // boss devrildiyse kesin efsane parça; normal muhafız şansla
+    item = genItem(Math.random, res.bossKilled ? "legend" : Math.random() < 0.4 ? "legend" : "neon");
+    next = { ...next, items: [...next.items, item] };
+  }
+
+  return {
+    save: next,
+    volt,
+    xp,
+    levelsGained: g.levelsGained,
+    item,
+  };
+}
+
+function equipItem(save, uid) {
+  const item = save.items.find((i) => i && i.uid === uid);
+  if (!item) return save;
+  return { ...save, equipped: { ...save.equipped, [item.slot]: uid } };
+}
+
+function unequipSlot(save, slotId) {
+  return { ...save, equipped: { ...save.equipped, [slotId]: null } };
+}
+
+function sellItem(save, uid) {
+  const item = save.items.find((i) => i && i.uid === uid);
+  if (!item) return { save, volt: 0 };
+  const value = item.rarity === "legend" ? 80 : item.rarity === "neon" ? 30 : 12;
+  const items = save.items.filter((i) => i.uid !== uid);
+  const equipped = { ...save.equipped };
+  Object.keys(equipped).forEach((k) => {
+    if (equipped[k] === uid) equipped[k] = null;
+  });
+  return { save: { ...save, items, equipped, volt: save.volt + value }, volt: value };
+}
+
+
+// --- bulut puan tablosu (Firebase Firestore arka ucu, isteğe bağlı) ---
+// index.html içinde:
+//   window.VOLT_FIREBASE = { projectId: "senin-projen", apiKey: "AIza..." };
+// ayarlanmadıysa oyun tamamen yerel çalışır, tablo tarayıcıya kaydedilir.
+// Güvenlik Firestore kurallarıyla sunucu tarafında sağlanır:
+// PIN, SHA-256 özeti olarak saklanır ve kurallar karşılaştırır.
+
+function firebaseConfig() {
+  if (typeof window === "undefined") return null;
+  const cfg = window["VOLT_FIREBASE"];
+  if (!cfg || !cfg.projectId || !cfg.apiKey) return null;
+  return cfg;
+}
+
+function cloudEnabled() {
+  return !!firebaseConfig();
+}
+
+function restBase() {
+  const cfg = firebaseConfig();
+  return (
+    "https://firestore.googleapis.com/v1/projects/" +
+    cfg.projectId +
+    "/databases/(default)/documents"
+  );
+}
+
+// doküman kimliği olarak kullanılacak güvenli isim
+function cleanName(name) {
+  return String(name || "").trim().replace(/[\/\\]/g, "").slice(0, 14);
+}
+
+async function sha256Hex(text) {
+  const buf = await crypto.subtle.digest(
+    "SHA-256",
+    new TextEncoder().encode("volt:" + text)
+  );
+  const bytes = new Uint8Array(buf);
+  let hex = "";
+  for (let i = 0; i < bytes.length; i++) {
+    hex += bytes[i].toString(16).padStart(2, "0");
+  }
+  return hex;
+}
+
+function toDoc(entry) {
+  return {
+    fields: {
+      name: { stringValue: entry.name },
+      color: { stringValue: entry.color || "#ff2bd6" },
+      level: { integerValue: Math.round(entry.level || 1) },
+      sector: { integerValue: Math.round(entry.sector || 1) },
+      score: { integerValue: Math.round(entry.score || 0) },
+      bestEndless: { integerValue: Math.round(entry.bestEndless || 0) },
+      bestCombo: { integerValue: Math.round(entry.bestCombo || 0) },
+      champion: { booleanValue: !!entry.champion },
+      pinHash: { stringValue: entry.pinHash },
+    },
+  };
+}
+
+function fromDoc(doc) {
+  const f = doc && doc.fields ? doc.fields : {};
+  const num = (v) => {
+    const n = Number(v && (v.integerValue !== undefined ? v.integerValue : v.doubleValue));
+    return isNaN(n) ? 0 : n;
+  };
+  const str = (v, d) => (v && v.stringValue !== undefined ? String(v.stringValue) : d);
+  return {
+    name: str(f.name, "?"),
+    color: str(f.color, "#ff2bd6"),
+    level: num(f.level) || 1,
+    sector: num(f.sector) || 1,
+    score: num(f.score),
+    bestEndless: num(f.bestEndless),
+    bestCombo: num(f.bestCombo),
+    champion: !!(f.champion && f.champion.booleanValue),
+    pinHash: str(f.pinHash, ""),
+  };
+}
+
+async function cloudSubmit(entry) {
+  if (!cloudEnabled()) return null;
+  try {
+    const name = cleanName(entry.name);
+    const pin = String(entry.pin || "").trim();
+    if (!name) return { ok: false, error: "isim gerekli" };
+    if (!/^\d{3,6}$/.test(pin)) {
+      return { ok: false, error: "bulut tablosu için 3-6 haneli PIN gerekli" };
+    }
+    if (typeof crypto === "undefined" || !crypto.subtle) return null;
+    const pinHash = await sha256Hex(pin);
+    const cfg = firebaseConfig();
+    const url = restBase() + "/scores/" + encodeURIComponent(name) + "?key=" + cfg.apiKey;
+    // mevcut kayıt: PIN ve skor karşılaştırması
+    let existing = null;
+    const getRes = await fetch(url);
+    if (getRes.ok) {
+      existing = fromDoc(await getRes.json());
+    }
+    if (existing) {
+      if (existing.pinHash !== pinHash) {
+        return { ok: false, error: "bu isim başka bir PIN ile kayıtlı" };
+      }
+      if ((entry.score || 0) < existing.score) {
+        return { ok: true }; // düşük skor yazılmaz, tablo korunur
+      }
+    }
+    const res = await fetch(url, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(toDoc({ ...entry, name, pinHash })),
+    });
+    if (res.status === 403) {
+      return { ok: false, error: "bu isim başka bir PIN ile kayıtlı" };
+    }
+    if (!res.ok) return null;
+    return { ok: true };
+  } catch (err) {
+    return null;
+  }
+}
+
+async function cloudFetchBoard() {
+  if (!cloudEnabled()) return null;
+  try {
+    const cfg = firebaseConfig();
+    const url =
+      restBase() + "/scores?orderBy=score%20desc&pageSize=50&key=" + cfg.apiKey;
+    const res = await fetch(url);
+    if (!res.ok) return null;
+    const data = await res.json();
+    const docs = Array.isArray(data.documents) ? data.documents : [];
+    return docs
+      .map(fromDoc)
+      .sort((a, b) => (b.score || 0) - (a.score || 0));
+  } catch (err) {
+    return null;
+  }
+}
+
+
+
+
+
+
+function LoginScreen({ existing, onEnter, board }) {
+  const [name, setName] = useState(existing ? existing.name : "");
+  const [color, setColor] = useState(existing ? existing.color : PLAYER_COLORS[0]);
+  const [pin, setPin] = useState(
+    existing && existing.settings ? existing.settings.pin || "" : ""
+  );
+  const [error, setError] = useState("");
+  const [showCreate, setShowCreate] = useState(!existing);
+  const heroes = listProfiles().slice(0, 6);
+  const top3 = ((board && board.length ? board : loadBoard()) || []).slice(0, 3);
+
+  function pickHero(h) {
+    // kayıtlı kahraman: kendi ilerlemesiyle devam
+    onEnter(h.name, h.color || PLAYER_COLORS[0], false, h.pin || "");
+  }
+
+  function submit(ev) {
+    ev.preventDefault();
+    const clean = name.trim();
+    if (clean.length < 2 || clean.length > 14) {
+      setError("İsim 2-14 karakter olmalı.");
+      return;
+    }
+    onEnter(clean, color, false, pin.trim());
+  }
+
+  return (
+    <div className="relative flex min-h-screen items-center justify-center volt-bg p-4">
+      <div className="pointer-events-none absolute inset-0 volt-grid opacity-40" />
+      <div className="relative w-full max-w-md">
+        <div className="mb-8 text-center">
+          <h1 className="volt-title font-mono text-5xl font-black tracking-[0.3em] text-[#ff2bd6]">
+            VOLT
+          </h1>
+          <p className="mt-2 font-mono text-xs tracking-[0.35em] text-[#00e5ff]">
+            NEON KOŞUCU
+          </p>
+        </div>
+
+        {existing && !showCreate && (
+          <div className="mb-4 rounded-2xl border border-[#00e5ff]/40 bg-[#12042e]/80 p-5 text-center shadow-[0_0_40px_rgba(0,229,255,0.2)]">
+            <p className="font-mono text-xs text-white/50">kahramanını buldum</p>
+            <p
+              className="mt-1 font-mono text-xl font-bold"
+              style={{ color: existing.color }}
+            >
+              {existing.name}
+            </p>
+            <p className="mt-1 font-mono text-xs text-white/60">
+              Seviye {existing.level} · Sektör {existing.sector} · {existing.volt} volt
+            </p>
+            <button
+              className="mt-4 w-full rounded-lg border border-[#00e5ff]/60 bg-[#00e5ff]/10 py-2.5 font-mono text-sm text-[#00e5ff] hover:bg-[#00e5ff]/25"
+              onClick={() => onEnter(existing.name, existing.color, true)}
+            >
+              ▶ Koşmaya Devam
+            </button>
+            <button
+              className="mt-3 font-mono text-[11px] text-white/40 underline hover:text-white/70"
+              onClick={() => setShowCreate(true)}
+            >
+              yeni kahraman yarat
+            </button>
+          </div>
+        )}
+
+        {heroes.length > 0 && (
+          <div className="mb-4 rounded-2xl border border-white/15 bg-[#12042e]/80 p-4">
+            <p className="font-mono text-[10px] tracking-widest text-white/50">
+              KAYITLI KAHRAMANLAR — ADINI SEÇ, KALDIĞIN YERDEN DEVAM ET
+            </p>
+            <div className="mt-2 flex flex-wrap gap-2">
+              {heroes.map((h) => (
+                <button
+                  key={h.name}
+                  className="rounded-lg border border-white/15 bg-black/30 px-3 py-1.5 font-mono text-[11px] text-white/80 hover:bg-white/10"
+                  onClick={() => pickHero(h)}
+                >
+                  <span style={{ color: h.color }}>{h.name}</span>
+                  <span className="ml-1 text-white/35">
+                    SV {h.level || 1} · {(playerScore(h) || 0).toLocaleString("tr-TR")}p
+                  </span>
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
+
+        {top3.length > 0 && (
+          <div className="mb-4 rounded-2xl border border-[#ffd166]/25 bg-[#12042e]/80 p-4">
+            <p className="font-mono text-[10px] tracking-widest text-[#ffd166]">
+              🏆 EN İYİ PUANLAR
+            </p>
+            <ol className="mt-2 space-y-1">
+              {top3.map((e, i) => (
+                <li
+                  key={e.name + i}
+                  className="flex justify-between font-mono text-[11px] text-white/75"
+                >
+                  <span>
+                    {i === 0 ? "🥇" : i === 1 ? "🥈" : "🥉"}{" "}
+                    <span style={{ color: e.color }}>{e.name}</span>
+                  </span>
+                  <span className="text-[#ffd166]">
+                    {(e.score || 0).toLocaleString("tr-TR")} puan
+                  </span>
+                </li>
+              ))}
+            </ol>
+          </div>
+        )}
+
+        {showCreate && (
+          <form
+            onSubmit={submit}
+            className="rounded-2xl border border-[#ff2bd6]/30 bg-[#12042e]/80 p-6 shadow-[0_0_40px_rgba(255,43,214,0.2)] backdrop-blur"
+          >
+            <label className="font-mono text-xs text-white/60">
+              KAHRAMANININ ADI
+            </label>
+            <input
+              value={name}
+              onChange={(ev) => {
+                setName(ev.target.value);
+                setError("");
+              }}
+              maxLength={14}
+              autoComplete="off"
+              placeholder="Volt"
+              className="mt-1 w-full rounded-lg border border-white/20 bg-black/40 px-4 py-3 font-mono text-white placeholder-white/25 outline-none focus:border-[#ff2bd6] focus:shadow-[0_0_18px_rgba(255,43,214,0.4)]"
+            />
+            {error && (
+              <p className="mt-2 font-mono text-[11px] text-[#ff2b5e]">{error}</p>
+            )}
+
+            <label className="mt-4 block font-mono text-xs text-white/60">
+              PIN {cloudEnabled() ? "(BULUT TABLOSU İÇİN)" : "(İSTEĞE BAĞLI)"}
+            </label>
+            <input
+              value={pin}
+              onChange={(ev) => {
+                setPin(ev.target.value.replace(/[^0-9]/g, "").slice(0, 6));
+              }}
+              inputMode="numeric"
+              maxLength={6}
+              autoComplete="off"
+              placeholder="1234"
+              className="mt-1 w-full rounded-lg border border-white/20 bg-black/40 px-4 py-2.5 font-mono text-white placeholder-white/25 outline-none focus:border-[#ff2bd6] focus:shadow-[0_0_18px_rgba(255,43,214,0.4)]"
+            />
+            <p className="mt-1 font-mono text-[9px] leading-relaxed text-white/35">
+              adın bulut puan tablosunda başkası tarafından kullanılmasın diye
+              PIN belirler: ilk girişte kaydedilir, sonra hep aynı PIN ile
+              girilir.
+            </p>
+
+            <label className="mt-5 block font-mono text-xs text-white/60">
+              NEON RENGİN
+            </label>
+            <div className="mt-2 flex gap-3">
+              {PLAYER_COLORS.map((c) => (
+                <button
+                  key={c}
+                  type="button"
+                  onClick={() => setColor(c)}
+                  className={
+                    "h-9 w-9 rounded-full border-2 transition-transform " +
+                    (color === c
+                      ? "scale-110 border-white"
+                      : "border-transparent hover:scale-105")
+                  }
+                  style={{
+                    backgroundColor: c,
+                    boxShadow: color === c ? "0 0 16px " + c : "none",
+                  }}
+                  aria-label={"renk " + c}
+                />
+              ))}
+            </div>
+
+            <button
+              type="submit"
+              className="mt-6 w-full rounded-lg border border-[#ff2bd6]/60 bg-[#ff2bd6]/15 py-3 font-mono text-sm font-bold tracking-widest text-[#ff2bd6] hover:bg-[#ff2bd6]/30"
+            >
+              ⚡ KOŞMAYA BAŞLA
+            </button>
+
+            <div className="mt-5 space-y-1.5 border-t border-white/10 pt-4 font-mono text-[10px] leading-relaxed text-white/40">
+              <p>→ Zıpla, koş, atıl; droneleri, hayaletleri ve balçıkları ez.</p>
+              <p>→ Küreleri topla: volt biriktir, parça al, sıralamada yüksel.</p>
+              <p>→ 30 sektör hikayesi: her 5. sektörde Muhafız, her 10. sektörde BOSS bekler.</p>
+              <p>→ Herkes kendi adıyla oynar: adını ve PIN gir, puanını bulut tablosunda göster.</p>
+              <p>
+                →{" "}
+                {cloudEnabled()
+                  ? "☁ bulut puan tablosu AKTİF: tüm oyuncular birbirinin puanını görür."
+                  : "bulut tablosu kapalı: sıralama yalnızca bu tarayıcıda. site sahibi index.html içindeki VOLT_FIREBASE ayarını yaparsa herkes birbirini görür."}
+              </p>
+            </div>
+          </form>
+        )}
+      </div>
+    </div>
+  );
+}
+
+
+
+
+
+
+
+
+
+function Stickman({ color, size }) {
+  const s = size || 64;
+  return (
+    <svg
+      viewBox="0 0 48 60"
+      width={s}
+      height={s * 1.25}
+      style={{ filter: "drop-shadow(0 0 6px " + color + ")" }}
+    >
+      <g stroke={color} strokeWidth="3.2" strokeLinecap="round" fill="none">
+        <circle cx="24" cy="10" r="6" />
+        <line x1="24" y1="16" x2="24" y2="34" />
+        <line x1="24" y1="20" x2="13" y2="28" />
+        <line x1="24" y1="20" x2="35" y2="28" />
+        <line x1="24" y1="34" x2="15" y2="52" />
+        <line x1="24" y1="34" x2="33" y2="52" />
+      </g>
+    </svg>
+  );
+}
+
+function ItemCard({ item, equipped, onEquip, onSell, compact }) {
+  const rar = RARITIES[item.rarity];
+  return (
+    <div
+      className={
+        "rounded-xl border p-3 " +
+        (equipped ? "bg-white/10" : "bg-black/30")
+      }
+      style={{ borderColor: rar.color + (equipped ? "" : "55") }}
+    >
+      <div className="flex items-baseline justify-between gap-2">
+        <p className="truncate font-mono text-sm font-bold" style={{ color: rar.color }}>
+          {item.name}
+        </p>
+        <span className="flex-none font-mono text-[9px] text-white/40">
+          {rar.name}
+        </span>
+      </div>
+      {!compact && (
+        <ul className="mt-1 space-y-0.5">
+          {itemTexts(item).map((t, i) => (
+            <li key={i} className="font-mono text-[10px] text-white/60">
+              · {t}
+            </li>
+          ))}
+        </ul>
+      )}
+      <div className="mt-2 flex gap-2">
+        <button
+          className={
+            "rounded border px-2 py-1 font-mono text-[10px] " +
+            (equipped
+              ? "border-[#39ff88]/60 text-[#39ff88]"
+              : "border-white/25 text-white/70 hover:bg-white/10")
+          }
+          disabled={equipped}
+          onClick={onEquip}
+        >
+          {equipped ? "★ kuşanmış" : "kuşan"}
+        </button>
+        {!equipped && onSell && (
+          <button
+            className="rounded border border-white/15 px-2 py-1 font-mono text-[10px] text-white/50 hover:bg-white/10"
+            onClick={onSell}
+          >
+            sat (✧{RARITIES[item.rarity].volt})
+          </button>
+        )}
+      </div>
+    </div>
+  );
+}
+
+function Hub({
+  save,
+  derived,
+  toasts,
+  onStartRun,
+  onStartEndless,
+  soundOn,
+  onToggleSound,
+  board,
+  onEquip,
+  onUnequip,
+  onSell,
+  onBuyChest,
+  onDismissToasts,
+  onReset,
+}) {
+  const [armReset, setArmReset] = useState(false);
+  const xpMax = xpNeeded(save.level);
+  const isBossSector = save.sector % 10 === 0;
+  const isGuardianSector = save.sector % 5 === 0;
+  const theme = THEMES[(save.sector - 1) % THEMES.length];
+  const allBoard = (board && board.length ? board : loadBoard()) || [];
+  const boardRows = allBoard.slice(0, 8);
+  const fullBoard = allBoard;
+  const myRank = fullBoard.findIndex((e) => e.name === save.name) + 1 || null;
+  const myScore = playerScore(save);
+  const rival = myRank && myRank > 1 ? fullBoard[myRank - 2] : null;
+  const storyFrac = Math.min(1, (save.sector - 1) / 30);
+  const inventory = save.items.filter((i) => i);
+  const ownedChest = CHESTS.map((c) => c);
+  const stats = save.stats || { runs: 0, orbs: 0, stomps: 0, guardianKills: 0, bestCombo: 0, bestEndless: 0 };
+  const TIPS = [
+    "ezme zinciri komboyu büyütür: her ek düşman daha çok küre demektir.",
+    "zıplama tuşunu havada basılı tutarak süzül; SV 4 sonrası açılır.",
+    "⛨ kalkan bir darbeyi emer, 🧲 mıknatıs küreleri sana çeker, ⚡ hız seni hızlandırır.",
+    "her 5. sektörde bir Muhafız bekler: 3 kez ezerek devir, hediye parçayı kap.",
+    "sonsuz koşuda her temizlenen sektör +1 can ile devam eder ve %25 volt bonusu verir.",
+    "parkurun sonuna yakın parlayan ◈ depoları bul: +8 küre birden.",
+    "buzda durmak zordur: sıçramaları kısa tut, düşmeden önce güvenli platforma dön.",
+    "hayaletler yavaş ama ısrarcıdır: üstlerine inip ezerek temizle.",
+  ];
+  const tipOfToday = TIPS[Math.floor(Date.now() / 86400000) % TIPS.length];
+
+  return (
+    <div className="relative min-h-screen volt-bg p-4">
+      <div className="pointer-events-none absolute inset-0 volt-grid opacity-25" />
+      <div className="relative mx-auto max-w-4xl">
+        {/* başlık */}
+        <div className="mb-4 flex flex-wrap items-end justify-between gap-2">
+          <div>
+            <h1 className="volt-title font-mono text-2xl font-black tracking-[0.25em] text-[#ff2bd6]">
+              VOLT
+            </h1>
+            <p className="mt-1 font-mono text-[11px] tracking-[0.3em] text-[#00e5ff]">
+              NEON KOŞUCU
+            </p>
+          </div>
+          <div className="flex items-center gap-3">
+            <button
+              className="rounded-lg border border-white/15 bg-white/5 px-2.5 py-1.5 font-mono text-sm text-white/70 hover:bg-white/15"
+              onClick={onToggleSound}
+              title="ses aç/kapat"
+            >
+              {soundOn ? "🔊" : "🔇"}
+            </button>
+            <p className="font-mono text-[11px] text-white/40">
+              kahraman:{" "}
+              <span style={{ color: save.color }}>{save.name}</span>
+            </p>
+          </div>
+        </div>
+
+        {/* bildirimler */}
+        {toasts && toasts.length > 0 && (
+          <div className="mb-4 rounded-xl border border-[#39ff88]/50 bg-[#39ff88]/10 p-4">
+            <ul className="space-y-1">
+              {toasts.map((t, i) => (
+                <li key={i} className="font-mono text-[11px] text-white/85">
+                  {t}
+                </li>
+              ))}
+            </ul>
+            <button
+              className="mt-3 rounded border border-[#39ff88]/50 px-3 py-1 font-mono text-[11px] text-[#39ff88] hover:bg-[#39ff88]/20"
+              onClick={onDismissToasts}
+            >
+              Tamam
+            </button>
+          </div>
+        )}
+
+        {/* KOŞ butonu */}
+        <section className="mb-4 overflow-hidden rounded-2xl border border-[#ff2bd6]/40 bg-gradient-to-br from-[#1b0438]/90 to-[#12042e]/90 p-5 shadow-[0_0_40px_rgba(255,43,214,0.2)]">
+          <div className="flex flex-wrap items-center justify-between gap-4">
+            <div className="min-w-[220px] flex-1">
+              <p className="font-mono text-[10px] tracking-widest text-[#ff2bd6]">
+                SIRADAKİ HEDEF
+              </p>
+              <h2
+                className="mt-1 font-mono text-2xl font-black tracking-widest text-white"
+                style={{ textShadow: "0 0 18px rgba(255,43,214,0.8)" }}
+              >
+                SEKTÖR {save.sector}
+              </h2>
+              <p className="mt-1 font-mono text-[11px] tracking-widest text-[#ffd166]">
+                ◇ {theme.name.toUpperCase()}
+              </p>
+              <p className="mt-1 font-mono text-[11px] leading-relaxed text-white/60">
+                {theme.desc}
+              </p>
+              <p className="mt-1 font-mono text-[11px] leading-relaxed text-white/60">
+                {isBossSector
+                  ? "☠ bu sektörde BOSS bekliyor: 4-7 ezme ile devir, kesin efsane parça kap."
+                  : isGuardianSector
+                  ? "★ bu sektörde Muhafız bekliyor: 3 ezme ile devir, hediye parça kap."
+                  : "portala ulaş, küreleri topla, düşmeden bitir."}
+              </p>
+              <div className="mt-3">
+                <div className="flex justify-between font-mono text-[9px] tracking-wider text-white/40">
+                  <span>HİKAYE İLERLEMESİ</span>
+                  <span>
+                    SEKTÖR {Math.min(save.sector, 30)}/30
+                    {save.sector > 30 ? " · ŞAMPİYON ✔" : ""}
+                  </span>
+                </div>
+                <div className="relative mt-1 h-2 overflow-hidden rounded-full bg-white/10">
+                  <div
+                    className="h-full rounded-full"
+                    style={{
+                      width: storyFrac * 100 + "%",
+                      backgroundColor: "#ffd166",
+                      boxShadow: "0 0 10px #ffd166",
+                    }}
+                  />
+                </div>
+                <p className="mt-1 font-mono text-[9px] tracking-wider text-white/35">
+                  ☠ BOSS: 10 · 20 · 30 &nbsp;|&nbsp; ★ MUHAFIZ: 5 · 15 · 25
+                </p>
+              </div>
+            </div>
+            <div className="flex flex-col gap-2">
+              <button
+                className="flex-none rounded-xl border border-[#ff2bd6]/70 bg-[#ff2bd6]/20 px-8 py-4 font-mono text-base font-bold text-white hover:bg-[#ff2bd6]/40"
+                onClick={onStartRun}
+                style={{ boxShadow: "0 0 26px rgba(255,43,214,0.45)" }}
+              >
+                ⚡ KOŞ
+              </button>
+              <button
+                className="flex-none rounded-xl border border-[#00e5ff]/50 bg-[#00e5ff]/10 px-6 py-2.5 font-mono text-sm font-bold text-[#00e5ff] hover:bg-[#00e5ff]/25"
+                onClick={onStartEndless}
+              >
+                ∞ SONSUZ KOŞU
+              </button>
+            </div>
+          </div>
+        </section>
+
+        <div className="grid gap-4 md:grid-cols-2">
+          {/* karakter kartı */}
+          <section className="rounded-2xl border border-white/10 bg-[#12042e]/70 p-5 backdrop-blur">
+            <h2 className="font-mono text-sm tracking-widest text-white/70">
+              KARAKTER
+            </h2>
+            <div className="mt-2 flex items-start gap-4">
+              <Stickman color={save.color} size={56} />
+              <div className="flex-1">
+                <div className="flex justify-between font-mono text-[10px] text-white/50">
+                  <span>Seviye {save.level}</span>
+                  <span>
+                    {save.xp} / {xpMax} XP
+                  </span>
+                </div>
+                <div className="mt-1 h-2 overflow-hidden rounded-full bg-white/10">
+                  <div
+                    className="h-full rounded-full"
+                    style={{
+                      width: Math.min(100, (save.xp / xpMax) * 100) + "%",
+                      backgroundColor: "#ffd166",
+                      boxShadow: "0 0 10px #ffd166",
+                    }}
+                  />
+                </div>
+                <ul className="mt-3 space-y-1 font-mono text-[11px]">
+                  <li className="text-white/70">
+                    Can: <span className="text-[#ff2b5e]">{"♥".repeat(derived.maxHearts)}</span>{" "}
+                    ({derived.maxHearts})
+                  </li>
+                  <li className="text-white/70">
+                    Hız: <span className="text-[#00e5ff]">{derived.speed}</span>
+                  </li>
+                  <li className="text-white/70">
+                    Zıplama:{" "}
+                    <span className="text-[#39ff88]">{derived.jumpVel}</span>
+                    {derived.canDouble ? " · çift zıplama açık" : ""}
+                  </li>
+                  <li className="text-white/70">
+                    Atılım:{" "}
+                    <span className="text-[#ffd166]">
+                      {derived.canDash ? derived.dashCd.toFixed(2) + "s" : "kilitli (SV 2)"}
+                    </span>
+                    {derived.canAirDash ? " · havada da bir kez" : ""}
+                  </li>
+                  <li className="text-white/70">
+                    Süzülme:{" "}
+                    <span className="text-[#00e5ff]">
+                      {derived.canGlide ? "açık" : "kilitli (SV 4)"}
+                    </span>
+                  </li>
+                  <li className="text-white/70">
+                    Hava atılımı:{" "}
+                    <span className="text-[#ff2bd6]">
+                      {derived.canAirDash ? "açık" : "kilitli (SV 6)"}
+                    </span>
+                  </li>
+                  <li className="text-white/70">
+                    Volt:{" "}
+                    <span className="text-[#b967ff]">✧ {save.volt}</span>
+                  </li>
+                </ul>
+                {!derived.canDouble && (
+                  <p className="mt-2 font-mono text-[10px] text-white/35">
+                    çift zıplama SV 3'te açılır.
+                  </p>
+                )}
+              </div>
+            </div>
+          </section>
+
+          {/* ekipman yuvaları */}
+          <section className="rounded-2xl border border-white/10 bg-[#12042e]/70 p-5 backdrop-blur">
+            <h2 className="font-mono text-sm tracking-widest text-white/70">
+              EKİPMAN
+            </h2>
+            <div className="mt-3 grid grid-cols-2 gap-2">
+              {SLOTS.map((slot) => {
+                const uid = save.equipped[slot.id];
+                const item = uid ? save.items.find((i) => i && i.uid === uid) : null;
+                return (
+                  <div
+                    key={slot.id}
+                    className="rounded-xl border border-white/10 bg-black/30 p-3"
+                  >
+                    <p className="font-mono text-[10px] tracking-widest text-white/40">
+                      {slot.name.toUpperCase()}
+                    </p>
+                    {item ? (
+                      <div className="mt-1">
+                        <p
+                          className="truncate font-mono text-xs font-bold"
+                          style={{ color: RARITIES[item.rarity].color }}
+                        >
+                          {item.name}
+                        </p>
+                        <ul className="mt-0.5">
+                          {itemTexts(item).map((t, i) => (
+                            <li key={i} className="font-mono text-[9px] text-white/55">
+                              {t}
+                            </li>
+                          ))}
+                        </ul>
+                        <button
+                          className="mt-1.5 font-mono text-[9px] text-white/40 underline hover:text-white/70"
+                          onClick={() => onUnequip(slot.id)}
+                        >
+                          çıkar
+                        </button>
+                      </div>
+                    ) : (
+                      <p className="mt-1 font-mono text-[10px] text-white/25">
+                        boş
+                      </p>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          </section>
+        </div>
+
+        {/* günün ipucu */}
+        <section className="mt-4 rounded-2xl border border-[#00e5ff]/25 bg-[#12042e]/70 p-4 backdrop-blur">
+          <p className="font-mono text-[10px] tracking-widest text-[#00e5ff]">
+            GÜNÜN İPUCU
+          </p>
+          <p className="mt-1 font-mono text-[11px] leading-relaxed text-white/70">
+            {tipOfToday}
+          </p>
+        </section>
+
+        {/* kayıtlar */}
+        <section className="mt-4 rounded-2xl border border-[#ffd166]/25 bg-[#12042e]/70 p-5 backdrop-blur">
+          <h2 className="font-mono text-sm tracking-widest text-white/70">
+            KAYITLAR
+          </h2>
+          <div className="mt-3 grid grid-cols-3 gap-2 sm:grid-cols-6">
+            <div className="rounded-xl border border-white/10 bg-black/30 p-2.5 text-center">
+              <p className="font-mono text-lg font-bold text-[#00e5ff]">{stats.runs}</p>
+              <p className="font-mono text-[9px] tracking-wider text-white/40">KOŞU</p>
+            </div>
+            <div className="rounded-xl border border-white/10 bg-black/30 p-2.5 text-center">
+              <p className="font-mono text-lg font-bold text-[#ffd166]">{stats.orbs}</p>
+              <p className="font-mono text-[9px] tracking-wider text-white/40">KÜRE</p>
+            </div>
+            <div className="rounded-xl border border-white/10 bg-black/30 p-2.5 text-center">
+              <p className="font-mono text-lg font-bold text-[#39ff88]">{stats.stomps}</p>
+              <p className="font-mono text-[9px] tracking-wider text-white/40">EZME</p>
+            </div>
+            <div className="rounded-xl border border-white/10 bg-black/30 p-2.5 text-center">
+              <p className="font-mono text-lg font-bold text-[#ff2bd6]">{stats.guardianKills}</p>
+              <p className="font-mono text-[9px] tracking-wider text-white/40">MUHAFIZ</p>
+            </div>
+            <div className="rounded-xl border border-white/10 bg-black/30 p-2.5 text-center">
+              <p className="font-mono text-lg font-bold text-white">{stats.bestCombo}</p>
+              <p className="font-mono text-[9px] tracking-wider text-white/40">KOMBO</p>
+            </div>
+            <div className="rounded-xl border border-white/10 bg-black/30 p-2.5 text-center">
+              <p className="font-mono text-lg font-bold text-[#b967ff]">{stats.bestEndless}</p>
+              <p className="font-mono text-[9px] tracking-wider text-white/40">SONSUZ</p>
+            </div>
+          </div>
+        </section>
+
+        {/* sıralama */}
+        <section className="mt-4 rounded-2xl border border-[#39ff88]/25 bg-[#12042e]/70 p-5 backdrop-blur">
+          <div className="flex items-center justify-between">
+            <h2 className="font-mono text-sm tracking-widest text-white/70">
+              SIRALAMA
+            </h2>
+            <span className="font-mono text-[10px] text-white/40">
+              {cloudEnabled()
+                ? "☁ bulut tablosu: tüm oyuncular"
+                : "puan: volt + SV×100 + küre + rekorlar"}
+            </span>
+          </div>
+          {boardRows.length === 0 ? (
+            <p className="mt-3 font-mono text-[11px] text-white/40">
+              henüz kayıt yok: ilk koşunu tamamla, adın listede parlasın.
+            </p>
+          ) : (
+            <ol className="mt-3 space-y-1">
+              {boardRows.map((e, i) => {
+                const medal =
+                  i === 0 ? "🥇" : i === 1 ? "🥈" : i === 2 ? "🥉" : (i + 1) + ".";
+                const isMe = e.name === save.name;
+                return (
+                  <li
+                    key={e.name + i}
+                    className={
+                      "flex items-center justify-between rounded-lg border px-3 py-1.5 font-mono text-[11px] " +
+                      (isMe
+                        ? "border-[#39ff88]/50 bg-[#39ff88]/10"
+                        : "border-white/10 bg-black/30")
+                    }
+                  >
+                    <span className="flex items-center gap-2">
+                      <span className="w-6 text-center text-white/50">{medal}</span>
+                      <span style={{ color: e.color || "#fff" }}>
+                        {e.name}
+                        {e.champion ? " 🏆" : ""}
+                      </span>
+                      <span className="text-white/35">SV {e.level || 1}</span>
+                    </span>
+                    <span className="text-[#ffd166]">
+                      {(e.score || 0).toLocaleString("tr-TR")} puan
+                    </span>
+                  </li>
+                );
+              })}
+            </ol>
+          )}
+          <p className="mt-2 font-mono text-[9px] tracking-wider text-white/30">
+            {rival
+              ? "öne geçmek için " +
+                Math.max(1, rival.score - myScore + 1).toLocaleString("tr-TR") +
+                " puan daha · rakibin: " +
+                rival.name
+              : myRank === 1
+              ? "zirvedesin 👑 · " + myScore.toLocaleString("tr-TR") + " puan"
+              : "listede değilsin · " + myScore.toLocaleString("tr-TR") + " puan"}{" "}
+            ·{" "}
+            {cloudEnabled()
+              ? "puanlar bulutta: herkes birbirini görür"
+              : "sıralama bu tarayıcıda kayıtlı tüm kahramanları kapsar"}
+          </p>
+        </section>
+
+        {/* sandık dükkânı */}
+        <section className="mt-4 rounded-2xl border border-[#b967ff]/25 bg-[#12042e]/70 p-5 backdrop-blur">
+          <div className="flex items-center justify-between">
+            <h2 className="font-mono text-sm tracking-widest text-white/70">
+              PARÇA SANDIKLARI
+            </h2>
+            <span className="rounded border border-[#b967ff]/50 px-2 py-0.5 font-mono text-xs text-[#b967ff]">
+              ✧ {save.volt} volt
+            </span>
+          </div>
+          <div className="mt-3 grid gap-2 sm:grid-cols-2">
+            {ownedChest.map((c) => (
+              <div
+                key={c.id}
+                className="rounded-xl border border-white/10 bg-black/30 p-4"
+              >
+                <p className="font-mono text-sm font-bold text-[#b967ff]">
+                  📦 {c.name}
+                </p>
+                <p className="mt-1 font-mono text-[10px] leading-relaxed text-white/50">
+                  {c.desc}
+                </p>
+                <button
+                  className={
+                    "mt-2 w-full rounded border px-3 py-1.5 font-mono text-xs " +
+                    (save.volt >= c.cost
+                      ? "border-[#b967ff]/60 text-[#b967ff] hover:bg-[#b967ff]/15"
+                      : "border-white/10 text-white/25")
+                  }
+                  disabled={save.volt < c.cost}
+                  onClick={() => {
+                    sfx("chest");
+                    onBuyChest(c.id);
+                  }}
+                >
+                  aç — ✧{c.cost}
+                </button>
+              </div>
+            ))}
+          </div>
+        </section>
+
+        {/* envanter */}
+        {inventory.length > 0 && (
+          <section className="mt-4 rounded-2xl border border-white/10 bg-[#12042e]/70 p-5 backdrop-blur">
+            <h2 className="font-mono text-sm tracking-widest text-white/70">
+              ENVANTER ({inventory.length})
+            </h2>
+            <div className="mt-3 grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
+              {inventory.map((item) => (
+                <ItemCard
+                  key={item.uid}
+                  item={item}
+                  equipped={save.equipped[item.slot] === item.uid}
+                  onEquip={() => onEquip(item.uid)}
+                  onSell={() => onSell(item.uid)}
+                />
+              ))}
+            </div>
+          </section>
+        )}
+
+        <div className="mt-6 flex items-center justify-between pb-6">
+          <p className="font-mono text-[10px] text-white/30">
+            ←→/AD hareket · SPACE zıpla · SHIFT atıl · dokunmatik: ekran butonları
+          </p>
+          <button
+            className="font-mono text-[10px] text-white/30 underline hover:text-[#ff2b5e]"
+            onClick={() => {
+              if (armReset) {
+                onReset();
+              } else {
+                setArmReset(true);
+                setTimeout(() => setArmReset(false), 3000);
+              }
+            }}
+          >
+            {armReset ? "emin misin? tekrar tıkla" : "kaydı sıfırla"}
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+
+
+
+
+
+const PW = 12; // oyuncu yarı genişliği
+const PH = 34; // oyuncu yüksekliği
+
+function clamp(v, a, b) {
+  return Math.max(a, Math.min(b, v));
+}
+
+function Platformer({
+  save,
+  derived,
+  sector,
+  endless,
+  chainStart,
+  initialHearts,
+  soundOn,
+  onToggleSound,
+  onResult,
+  onRetry,
+  onNext,
+  onEndlessNext,
+  onExit,
+}) {
+  const canvasRef = useRef(null);
+  const conf = useRef(null);
+  if (!conf.current) {
+    const lv = genLevel(sector);
+    conf.current = {
+      name: save.name,
+      color: save.color,
+      derived,
+      sector,
+      level: lv,
+      theme: lv.theme,
+      endless: !!endless,
+      chainStart: chainStart || 0,
+    };
+  }
+  const level = conf.current.level;
+
+  const g = useRef(null);
+  const input = useRef({ keys: {}, jump: false, jumpHeld: false, dash: false, touchDir: 0 });
+  const cb = useRef({ onResult, onRetry, onNext, onEndlessNext, onExit });
+  cb.current = { onResult, onRetry, onNext, onEndlessNext, onExit };
+  const [result, setResult] = useState(null);
+
+  function initRun() {
+    g.current = {
+      t: 0,
+      cam: 0,
+      over: false,
+      shake: 0,
+      orbsCollected: 0,
+      guardianKilled: false,
+      bossKilled: false,
+      deathTimer: 0,
+      p: {
+        x: 60,
+        y: GROUND_Y,
+        vx: 0,
+        vy: 0,
+        onGround: true,
+        jumps: 0,
+        hearts: initialHearts || derived.maxHearts,
+        maxHearts: derived.maxHearts,
+        iFrames: 0,
+        dashT: 0,
+        dashCd: 0,
+        facing: 1,
+        anim: 0,
+        safeX: 60,
+        safeY: GROUND_Y,
+        kb: 0,
+        onIce: false,
+        gliding: false,
+        airDashUsed: false,
+      },
+      parts: [],
+      flash: 0,
+      flashT: 2.5,
+      combo: 0,
+      bestCombo: 0,
+      kills: 0,
+      orbPitch: 0,
+      texts: [],
+      freeze: 0,
+      shield: false,
+      magnetT: 0,
+      boostT: 0,
+      orb2T: 0,
+      introT: level.guardian && level.guardian.boss ? 1.8 : 0,
+      trail: [],
+    };
+    level.enemies.forEach((e) => {
+      e.dead = false;
+      if (e.type === "slime" || e.type === "spiky") {
+        e.x = e.baseX;
+        e.dir = e.dir || 1;
+      } else if (e.type === "hopper") {
+        e.x = e.baseX;
+        e.y = GROUND_Y;
+        e.vx = 0;
+        e.vy = 0;
+        e.grounded = true;
+        e.hopT = 0.8;
+      } else if (e.type === "ghost") {
+        e.x = e.baseX;
+        e.y = e.baseY;
+      }
+    });
+    level.orbs.forEach((o) => {
+      o.taken = false;
+    });
+    level.hearts.forEach((h) => {
+      h.taken = false;
+    });
+    level.powerups.forEach((pu) => {
+      pu.taken = false;
+    });
+    level.caches.forEach((c) => {
+      c.taken = false;
+    });
+    if (level.guardian) {
+      level.guardian.dead = false;
+      level.guardian.hp = level.guardian.maxHp;
+      level.guardian.x = level.guardian.baseX;
+      level.guardian.hitFlash = 0;
+    }
+    setResult(null);
+  }
+
+  if (!g.current) {
+    g.current = {
+      t: 0,
+      cam: 0,
+      over: false,
+      shake: 0,
+      orbsCollected: 0,
+      guardianKilled: false,
+      bossKilled: false,
+      deathTimer: 0,
+      p: {
+        x: 60,
+        y: GROUND_Y,
+        vx: 0,
+        vy: 0,
+        onGround: true,
+        jumps: 0,
+        hearts: initialHearts || derived.maxHearts,
+        maxHearts: derived.maxHearts,
+        iFrames: 0,
+        dashT: 0,
+        dashCd: 0,
+        facing: 1,
+        anim: 0,
+        safeX: 60,
+        safeY: GROUND_Y,
+        kb: 0,
+        onIce: false,
+        gliding: false,
+        airDashUsed: false,
+      },
+      parts: [],
+      flash: 0,
+      flashT: 2.5,
+      combo: 0,
+      bestCombo: 0,
+      kills: 0,
+      orbPitch: 0,
+      texts: [],
+      freeze: 0,
+      shield: false,
+      magnetT: 0,
+      boostT: 0,
+      orb2T: 0,
+      introT: level.guardian && level.guardian.boss ? 1.8 : 0,
+      trail: [],
+    };
+  }
+
+  function spawnParts(x, y, color, n, spread) {
+    const s = g.current;
+    for (let i = 0; i < n; i += 1) {
+      const a = Math.random() * Math.PI * 2;
+      const v = spread * (0.4 + Math.random() * 0.6);
+      s.parts.push({
+        x,
+        y,
+        vx: Math.cos(a) * v,
+        vy: Math.sin(a) * v - 60,
+        g: 400,
+        life: 0.5 + Math.random() * 0.3,
+        maxLife: 0.8,
+        color,
+        size: 2 + Math.random() * 2,
+      });
+    }
+  }
+
+  function addText(x, y, txt, color) {
+    g.current.texts.push({ x, y, txt, color, life: 1 });
+  }
+
+  function endRun(completed) {
+    const s = g.current;
+    if (s.over) return;
+    s.over = true;
+    const res = {
+      completed,
+      orbs: s.orbsCollected,
+      guardianKilled: s.guardianKilled,
+      bossKilled: !!s.bossKilled,
+      sector: conf.current.sector,
+      kills: s.kills,
+      bestCombo: s.bestCombo,
+      time: Math.round(s.t * 10) / 10,
+      endless: conf.current.endless,
+      chain: conf.current.chainStart + (completed ? 1 : 0),
+    };
+    sfx(completed ? "portal" : "death");
+    setResult(res);
+    cb.current.onResult(res);
+  }
+
+  function hurt() {
+    const s = g.current;
+    const p = s.p;
+    if (p.iFrames > 0 || s.over) return;
+    if (s.shield) {
+      s.shield = false;
+      p.iFrames = 1.1;
+      s.shake = 9;
+      sfx("shield");
+      addText(p.x, p.y - 60, "KALKAN KIRILDI", "#00e5ff");
+      spawnParts(p.x, p.y - 24, "#00e5ff", 16, 260);
+      return;
+    }
+    p.hearts -= 1;
+    p.hearts = Math.max(0, p.hearts);
+    p.iFrames = 1.3;
+    s.combo = 0;
+    s.shake = 10;
+    sfx("hurt");
+    spawnParts(p.x, p.y - 20, "#ff2b5e", 14, 220);
+    if (p.hearts <= 0) {
+      p.hearts = 0;
+      endRun(false);
+    }
+  }
+
+  function enemyBox(e) {
+    if (e.type === "slime") return { hw: 16, top: e.y - 20, h: 20 };
+    if (e.type === "drone") return { hw: 13, top: e.y - 12, h: 24 };
+    if (e.type === "hopper") return { hw: 14, top: e.y - 24, h: 24 };
+    if (e.type === "spiky") return { hw: 15, top: e.y - 26, h: 26 };
+    if (e.type === "ghost") return { hw: 14, top: e.y - 28, h: 28 };
+    if (e.type === "guardian" && e.boss) {
+      return { hw: 36, top: e.y - 56, h: 56 }; // boss: dev muhafız
+    }
+    return { hw: 26, top: e.y - 40, h: 40 }; // guardian
+  }
+
+  function step(dt) {
+    const s = g.current;
+    const p = s.p;
+    s.t += dt;
+    s.shake = Math.max(0, s.shake - dt * 40);
+    s.flash = Math.max(0, s.flash - dt);
+    if (level.theme.weather === "storm") {
+      // fırtına: rüzgar savurması ve şimşek
+      s.flashT -= dt;
+      if (s.flashT <= 0) {
+        s.flash = 0.22;
+        s.flashT = 3.5 + Math.random() * 5;
+      }
+      if (!p.onGround) {
+        p.x += Math.sin(s.t * 0.5) * 55 * dt;
+      }
+    }
+    s.parts = s.parts.filter((pt) => pt.life > 0);
+    s.parts.forEach((pt) => {
+      pt.life -= dt;
+      pt.x += pt.vx * dt;
+      pt.y += pt.vy * dt;
+      pt.vy += pt.g * dt;
+    });
+    s.texts = s.texts.filter((tx) => tx.life > 0);
+    s.texts.forEach((tx) => {
+      tx.life -= dt * 0.9;
+      tx.y -= dt * 46;
+    });
+    if (s.over) return;
+
+    p.iFrames -= dt;
+    p.dashCd -= dt;
+    p.kb -= dt;
+    s.magnetT = Math.max(0, s.magnetT - dt);
+    s.boostT = Math.max(0, s.boostT - dt);
+    s.orb2T = Math.max(0, s.orb2T - dt);
+    s.introT = Math.max(0, s.introT - dt);
+    s.trail = s.trail.filter((tp) => tp.life > 0);
+    s.trail.forEach((tp) => {
+      // ömür asla negatife düşmesin: negatif yarıçap canvası çökertir
+      tp.life = Math.max(0, tp.life - dt * 2.4);
+    });
+    const spd = derived.speed * (s.boostT > 0 ? 1.5 : 1);
+    if (Math.abs(p.vx) > spd * 1.2 || p.dashT > 0 || s.boostT > 0) {
+      s.trail.push({ x: p.x, y: p.y - 18, life: 1, color: conf.current.color });
+      if (s.trail.length > 40) s.trail.shift();
+    }
+
+    // girdi
+    let dir = 0;
+    const K = input.current.keys;
+    if (K.ArrowLeft || K.KeyA) dir -= 1;
+    if (K.ArrowRight || K.KeyD) dir += 1;
+    dir += input.current.touchDir;
+    dir = clamp(dir, -1, 1);
+
+    if (input.current.dash) {
+      input.current.dash = false;
+      const canAirDash = derived.canAirDash && !p.airDashUsed;
+      if (
+        derived.canDash &&
+        p.dashCd <= 0 &&
+        p.dashT <= 0 &&
+        (p.onGround || canAirDash)
+      ) {
+        if (!p.onGround) p.airDashUsed = true;
+        p.dashT = 0.18;
+        p.dashCd = derived.dashCd;
+        sfx("dash");
+        spawnParts(p.x, p.y - 16, conf.current.color, 10, 160);
+      }
+    }
+
+    if (p.dashT > 0) {
+      p.dashT -= dt;
+      p.vx = p.facing * spd * 2.3;
+    } else if (p.kb > 0) {
+      // geri tepme: kontrol zayıf
+      p.vx = p.vx * 0.9;
+    } else if (p.onGround && p.onIce) {
+      // buz: kaygan zemin, hız yavaşça hedefe yaklaşır
+      const target = dir * spd;
+      p.vx += (target - p.vx) * Math.min(1, dt * 5);
+      if (dir !== 0) p.facing = dir;
+    } else {
+      p.vx = dir * spd;
+      if (dir !== 0) p.facing = dir;
+    }
+    if (dir !== 0 && p.onGround) p.anim += dt * 13;
+
+    if (input.current.jump) {
+      input.current.jump = false;
+      if (p.onGround) {
+        p.vy = -derived.jumpVel;
+        p.onGround = false;
+        p.jumps = 1;
+        sfx("jump");
+        spawnParts(p.x, p.y, conf.current.color, 5, 90);
+      } else if (derived.canDouble && p.jumps < 2) {
+        p.vy = -derived.jumpVel * 0.92;
+        p.jumps = 2;
+        sfx("double");
+        spawnParts(p.x, p.y - 10, conf.current.color, 8, 130);
+      }
+    }
+
+    // süzülme: zıplama tuşunu havada basılı tut
+    p.gliding =
+      !p.onGround &&
+      derived.canGlide &&
+      input.current.jumpHeld === true &&
+      p.jumps >= 1 &&
+      p.vy > 0;
+
+    if (p.gliding) {
+      p.vy = Math.min(p.vy + GRAV * dt * 0.35, 165);
+    } else {
+      p.vy = Math.min(p.vy + GRAV * dt, 1250);
+    }
+
+    // yatay hareket + çarpışma
+    const prevY = p.y;
+    p.x += p.vx * dt;
+    for (let i = 0; i < level.platforms.length; i += 1) {
+      const pl = level.platforms[i];
+      if (
+        p.x + PW > pl.x &&
+        p.x - PW < pl.x + pl.w &&
+        p.y > pl.y &&
+        p.y - PH < pl.y + pl.h
+      ) {
+        if (p.vx > 0 && p.x < pl.x + pl.w / 2) p.x = pl.x - PW;
+        else if (p.vx < 0 && p.x > pl.x + pl.w / 2) p.x = pl.x + pl.w + PW;
+      }
+    }
+
+    // dikey hareket + çarpışma
+    p.y += p.vy * dt;
+    p.onGround = false;
+    for (let i = 0; i < level.platforms.length; i += 1) {
+      const pl = level.platforms[i];
+      if (
+        p.x + PW > pl.x &&
+        p.x - PW < pl.x + pl.w &&
+        p.y > pl.y &&
+        p.y - PH < pl.y + pl.h
+      ) {
+        if (p.vy >= 0 && prevY <= pl.y + 8) {
+          // iniş
+          p.y = pl.y;
+          p.vy = 0;
+          p.onGround = true;
+          p.jumps = 0;
+          p.airDashUsed = false;
+          p.onIce = !!pl.ice;
+          s.combo = 0;
+          p.safeX = clamp(p.x, pl.x + 36, pl.x + pl.w - 36);
+          p.safeY = pl.y;
+        } else if (p.vy < 0 && prevY - PH >= pl.y + pl.h - 4) {
+          // kafa çarpması
+          p.y = pl.y + pl.h + PH;
+          p.vy = 0;
+        }
+      }
+    }
+    p.x = clamp(p.x, PW, level.length - PW);
+
+    // uçurum
+    if (p.y > H + 130) {
+      hurt();
+      if (!s.over) {
+        p.x = p.safeX;
+        p.y = p.safeY;
+        p.vx = 0;
+        p.vy = 0;
+        p.iFrames = 1.4;
+      }
+    }
+
+    // dikenler
+    for (let i = 0; i < level.spikes.length; i += 1) {
+      const sp = level.spikes[i];
+      if (
+        p.x + PW > sp.x &&
+        p.x - PW < sp.x + sp.w &&
+        p.y > sp.y &&
+        p.y - PH < sp.y + sp.h
+      ) {
+        if (p.iFrames <= 0) {
+          hurt();
+          p.vy = -340;
+        }
+      }
+    }
+
+    // düşmanlar
+    level.enemies.forEach((e) => {
+      if (e.dead) return;
+      if (e.type === "slime") {
+        e.x += e.dir * (e.spd || 46) * dt;
+        if (e.x > e.baseX + e.range) {
+          e.x = e.baseX + e.range;
+          e.dir = -1;
+        } else if (e.x < e.baseX - e.range) {
+          e.x = e.baseX - e.range;
+          e.dir = 1;
+        }
+      } else if (e.type === "spiky") {
+        e.x += e.dir * (e.spd || 60) * dt;
+        if (e.x > e.baseX + e.range) {
+          e.x = e.baseX + e.range;
+          e.dir = -1;
+        } else if (e.x < e.baseX - e.range) {
+          e.x = e.baseX - e.range;
+          e.dir = 1;
+        }
+      } else if (e.type === "drone") {
+        e.y = e.baseY + Math.sin(s.t * 1.7 + e.phase) * e.amp;
+      } else if (e.type === "ghost") {
+        // hayalet: havada süzülür, yakındaysa yavaşça sana doğru gelir
+        e.y = e.baseY + Math.sin(s.t * 1.6 + e.phase) * e.amp;
+        const dx = p.x - e.x;
+        if (Math.abs(dx) < 320) {
+          e.x += (dx > 0 ? 1 : -1) * 44 * dt;
+        }
+        e.x = clamp(e.x, e.baseX - 230, e.baseX + 230);
+      } else if (e.type === "hopper") {
+        if (e.grounded) {
+          e.hopT -= dt;
+          if (e.hopT <= 0) {
+            const toward = p.x > e.x ? 1 : -1;
+            e.vx = toward * (e.spd || 165);
+            e.vy = -430;
+            e.grounded = false;
+          }
+        } else {
+          e.vy += GRAV * dt;
+          e.x += e.vx * dt;
+          e.y += e.vy * dt;
+          if (e.y >= GROUND_Y) {
+            e.y = GROUND_Y;
+            e.vy = 0;
+            e.vx = 0;
+            e.grounded = true;
+            e.hopT = 0.8 + Math.random() * 0.7;
+          }
+          if (e.x > e.baseX + e.range) {
+            e.x = e.baseX + e.range;
+            e.vx = -Math.abs(e.vx);
+          } else if (e.x < e.baseX - e.range) {
+            e.x = e.baseX - e.range;
+            e.vx = Math.abs(e.vx);
+          }
+        }
+      }
+      const box = enemyBox(e);
+      if (
+        Math.abs(p.x - e.x) < PW + box.hw &&
+        p.y > box.top &&
+        p.y - PH < box.top + box.h
+      ) {
+        if (e.type === "spiky") {
+          // dikenli: ezilemez, üstüne inmek de hasar verir
+          if (p.iFrames <= 0) {
+            hurt();
+            p.kb = 0.22;
+            p.vx = p.x < e.x ? -320 : 320;
+            p.vy = -380;
+          }
+        } else if (p.vy > 60 && p.y - box.top < 30) {
+          // ezme + kombo
+          e.dead = true;
+          s.combo += 1;
+          s.bestCombo = Math.max(s.bestCombo, s.combo);
+          s.kills += 1;
+          const gain = 2 + s.combo;
+          s.orbsCollected += gain;
+          addText(
+            e.x,
+            box.top - 18,
+            "+" + gain + (s.combo > 1 ? " KOMBO x" + s.combo : ""),
+            "#ffd166"
+          );
+          sfx("stomp");
+          if (s.combo > 1) sfx("combo", Math.min(s.combo, 6));
+          p.vy = -derived.jumpVel * 0.72;
+          p.jumps = Math.min(p.jumps, 1);
+          s.shake = 7;
+          s.freeze = s.combo >= 3 ? 0.05 : 0.035;
+          spawnParts(e.x, box.top, "#ffd166", 14, 240);
+        } else if (p.iFrames <= 0) {
+          hurt();
+          p.kb = 0.22;
+          p.vx = p.x < e.x ? -320 : 320;
+          p.vy = -260;
+        }
+      }
+    });
+
+    // muhafız
+    const gd = level.guardian;
+    if (gd && !gd.dead) {
+      gd.hitFlash -= dt;
+      gd.x += gd.dir * (gd.spd || 58) * dt;
+      if (gd.x > gd.baseX + gd.range) {
+        gd.x = gd.baseX + gd.range;
+        gd.dir = -1;
+      } else if (gd.x < gd.baseX - gd.range) {
+        gd.x = gd.baseX - gd.range;
+        gd.dir = 1;
+      }
+      const box = enemyBox(gd);
+      if (
+        Math.abs(p.x - gd.x) < PW + box.hw &&
+        p.y > box.top &&
+        p.y - PH < box.top + box.h
+      ) {
+        if (p.vy > 60 && p.y - box.top < 34) {
+          p.vy = -derived.jumpVel * (gd.boss ? 0.95 : 0.78);
+          p.jumps = Math.min(p.jumps, 1);
+          if (gd.hitFlash <= 0) {
+            gd.hp -= 1;
+            gd.hitFlash = gd.boss ? 0.55 : 0.7;
+            s.combo += 1;
+            s.bestCombo = Math.max(s.bestCombo, s.combo);
+            s.kills += 1;
+            const gc = level.theme.guardianColor || "#ff2bd6";
+            s.shake = gd.boss ? 13 : 10;
+            s.freeze = gd.boss ? 0.09 : 0.07;
+            sfx(gd.boss ? "boss" : "guardian");
+            addText(gd.x, box.top - 22, gd.hp > 0 ? gd.hp + " CAN" : "DEVIRILDI", gc);
+            spawnParts(gd.x, box.top, gc, gd.boss ? 22 : 16, 280);
+            if (gd.hp <= 0) {
+              gd.dead = true;
+              s.orbsCollected += gd.boss ? 25 : 12;
+              s.guardianKilled = true;
+              s.bossKilled = !!gd.boss;
+              s.shake = gd.boss ? 18 : 14;
+              s.freeze = gd.boss ? 0.14 : 0.1;
+              sfx(gd.boss ? "bossDie" : "guardianDie");
+              addText(gd.x, box.top - 40, gd.boss ? "+25 BOSS" : "+12", "#ffd166");
+              spawnParts(gd.x, box.top, "#ffd166", gd.boss ? 44 : 30, 360);
+            }
+          }
+        } else if (p.iFrames <= 0) {
+          hurt();
+          p.kb = 0.22;
+          p.vx = p.x < gd.x ? -360 : 360;
+          p.vy = -280;
+        }
+      }
+    }
+
+    // küreler
+    level.orbs.forEach((o) => {
+      if (o.taken) return;
+      if (s.magnetT > 0) {
+        const mdx = p.x - o.x;
+        const mdy = p.y - PH / 2 - o.y;
+        const md = Math.hypot(mdx, mdy);
+        if (md < 150 && md > 1) {
+          o.x += (mdx / md) * 210 * dt;
+          o.y += (mdy / md) * 210 * dt;
+        }
+      }
+      const dx = o.x - p.x;
+      const dy = o.y - (p.y - PH / 2);
+      if (dx * dx + dy * dy < 26 * 26) {
+        o.taken = true;
+        s.orbsCollected += s.orb2T > 0 ? 2 : 1;
+        s.orbPitch += 1;
+        sfx("orb", s.orbPitch);
+        spawnParts(o.x, o.y, level.theme.orb, s.orb2T > 0 ? 8 : 4, 120);
+      }
+    });
+
+    // kalp çekirdeği
+    level.hearts.forEach((h) => {
+      if (h.taken) return;
+      const dx = h.x - p.x;
+      const dy = h.y - (p.y - PH / 2);
+      if (dx * dx + dy * dy < 30 * 30) {
+        h.taken = true;
+        if (p.hearts < p.maxHearts) {
+          p.hearts += 1;
+          addText(h.x, h.y - 16, "+1 ♥", "#ff2b5e");
+        } else {
+          s.orbsCollected += 3;
+          addText(h.x, h.y - 16, "+3 ◍", level.theme.orb);
+        }
+        sfx("heart");
+        spawnParts(h.x, h.y, "#ff2b5e", 12, 180);
+      }
+    });
+
+    // güçlendirmeler: ⛨ kalkan · 🧲 mıknatıs · ⚡ hız
+    level.powerups.forEach((pu) => {
+      if (pu.taken) return;
+      const dx = pu.x - p.x;
+      const dy = pu.y - (p.y - PH / 2);
+      if (dx * dx + dy * dy < 30 * 30) {
+        pu.taken = true;
+        sfx("powerup");
+        if (pu.type === "shield") {
+          s.shield = true;
+          addText(pu.x, pu.y - 18, "⛨ KALKAN AKTİF", "#00e5ff");
+          spawnParts(pu.x, pu.y, "#00e5ff", 14, 200);
+        } else if (pu.type === "magnet") {
+          s.magnetT = 9;
+          addText(pu.x, pu.y - 18, "🧲 MIKNATIS", "#b967ff");
+          spawnParts(pu.x, pu.y, "#b967ff", 14, 200);
+        } else if (pu.type === "orb2") {
+          s.orb2T = 8;
+          addText(pu.x, pu.y - 18, "✦ ÇİFT KÜRE", "#39ff88");
+          spawnParts(pu.x, pu.y, "#39ff88", 14, 200);
+        } else {
+          s.boostT = 8;
+          addText(pu.x, pu.y - 18, "⚡ HIZ ARTIŞI", "#ffd166");
+          spawnParts(pu.x, pu.y, "#ffd166", 14, 200);
+        }
+      }
+    });
+
+    // gizli volt deposu
+    level.caches.forEach((c) => {
+      if (c.taken) return;
+      const dx = c.x - p.x;
+      const dy = c.y - (p.y - PH / 2);
+      if (dx * dx + dy * dy < 32 * 32) {
+        c.taken = true;
+        s.orbsCollected += 8;
+        sfx("cache");
+        addText(c.x, c.y - 20, "+8 ◍ GİZLİ DEPO", "#ffd166");
+        spawnParts(c.x, c.y, "#ffd166", 20, 260);
+      }
+    });
+
+    // portal
+    const portal = level.portal;
+    if (Math.abs(p.x - portal.x) < 32 && Math.abs(p.y - portal.y) < 80) {
+      spawnParts(portal.x, portal.y, "#39ff88", 24, 300);
+      endRun(true);
+    }
+
+    // kamera
+    s.cam = clamp(p.x - 360, 0, level.length - W);
+  }
+
+  // --- çizim ---
+  function drawStick(ctx, p, color) {
+    const x = p.x;
+    const y = p.y;
+    ctx.save();
+    if (p.iFrames > 0 && Math.floor(p.iFrames * 12) % 2 === 0) {
+      ctx.globalAlpha = 0.35;
+    }
+    ctx.shadowColor = color;
+    ctx.shadowBlur = 14;
+    ctx.strokeStyle = color;
+    ctx.lineWidth = 3.5;
+    ctx.lineCap = "round";
+    const f = p.facing;
+    const torsoTop = y - 34;
+    const hipY = y - 15;
+    const headY = y - 43;
+
+    const pose =
+      p.dashT > 0
+        ? "dash"
+        : p.gliding
+        ? "glide"
+        : !p.onGround
+        ? p.vy < 0
+          ? "jump"
+          : "fall"
+        : Math.abs(p.vx) > 10
+        ? "run"
+        : "idle";
+
+    ctx.beginPath();
+    ctx.arc(x, headY, 7, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.moveTo(x, torsoTop);
+    ctx.lineTo(x, hipY);
+
+    if (pose === "run") {
+      const sn = Math.sin(p.anim);
+      ctx.moveTo(x, hipY);
+      ctx.lineTo(x + sn * 10 * f, y - 8);
+      ctx.lineTo(x + sn * 16 * f, y);
+      ctx.moveTo(x, hipY);
+      ctx.lineTo(x - sn * 10 * f, y - 8);
+      ctx.lineTo(x - sn * 16 * f, y);
+      ctx.moveTo(x, torsoTop + 2);
+      ctx.lineTo(x - sn * 9 * f, y - 24);
+      ctx.moveTo(x, torsoTop + 2);
+      ctx.lineTo(x + sn * 9 * f, y - 24);
+    } else if (pose === "jump") {
+      ctx.moveTo(x, hipY);
+      ctx.lineTo(x + 12 * f, y - 10);
+      ctx.lineTo(x + 10 * f, y - 2);
+      ctx.moveTo(x, hipY);
+      ctx.lineTo(x + 3 * f, y - 8);
+      ctx.lineTo(x + 14 * f, y - 12);
+      ctx.moveTo(x, torsoTop + 2);
+      ctx.lineTo(x + 10 * f, y - 30);
+      ctx.moveTo(x, torsoTop + 2);
+      ctx.lineTo(x - 8 * f, y - 28);
+    } else if (pose === "fall") {
+      ctx.moveTo(x, hipY);
+      ctx.lineTo(x + 9 * f, y - 4);
+      ctx.lineTo(x + 5 * f, y + 3);
+      ctx.moveTo(x, hipY);
+      ctx.lineTo(x - 4 * f, y - 2);
+      ctx.lineTo(x - 10 * f, y + 2);
+      ctx.moveTo(x, torsoTop + 2);
+      ctx.lineTo(x + 12 * f, y - 32);
+      ctx.moveTo(x, torsoTop + 2);
+      ctx.lineTo(x - 12 * f, y - 26);
+    } else if (pose === "dash") {
+      ctx.moveTo(x, hipY);
+      ctx.lineTo(x - 6 * f, y - 2);
+      ctx.lineTo(x - 16 * f, y);
+      ctx.moveTo(x, hipY);
+      ctx.lineTo(x + 10 * f, y - 6);
+      ctx.lineTo(x + 18 * f, y - 2);
+      ctx.moveTo(x, torsoTop + 2);
+      ctx.lineTo(x - 14 * f, y - 26);
+      ctx.moveTo(x, torsoTop + 2);
+      ctx.lineTo(x + 12 * f, y - 22);
+    } else if (pose === "glide") {
+      ctx.moveTo(x, hipY);
+      ctx.lineTo(x + 8 * f, y - 2);
+      ctx.lineTo(x - 4 * f, y);
+      ctx.moveTo(x, hipY);
+      ctx.lineTo(x - 10 * f, y - 4);
+      ctx.lineTo(x - 16 * f, y);
+      ctx.moveTo(x, torsoTop + 2);
+      ctx.lineTo(x + 14 * f, y - 34);
+      ctx.moveTo(x, torsoTop + 2);
+      ctx.lineTo(x - 14 * f, y - 32);
+    } else {
+      const b = Math.sin(g.current.t * 2) * 1.2;
+      ctx.moveTo(x, hipY);
+      ctx.lineTo(x - 7, y);
+      ctx.moveTo(x, hipY);
+      ctx.lineTo(x + 7, y);
+      ctx.moveTo(x, torsoTop + 2);
+      ctx.lineTo(x - 9, y - 18 + b);
+      ctx.moveTo(x, torsoTop + 2);
+      ctx.lineTo(x + 9, y - 18 - b);
+    }
+    ctx.stroke();
+    // kalkan aurası
+    if (g.current.shield) {
+      ctx.globalAlpha = 0.4 + Math.sin(g.current.t * 5) * 0.12;
+      ctx.strokeStyle = "#00e5ff";
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.arc(x, y - 20, 26 + Math.sin(g.current.t * 4) * 2, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.globalAlpha = 1;
+    }
+    ctx.restore();
+  }
+
+  function drawEnemy(ctx, e) {
+    if (e.dead) return;
+    ctx.save();
+    if (e.type === "slime") {
+      ctx.shadowColor = "#ff2b5e";
+      ctx.shadowBlur = 14;
+      ctx.fillStyle = "#ff2b5e";
+      const squish = 1 + Math.sin(g.current.t * 6 + e.baseX) * 0.08;
+      ctx.beginPath();
+      ctx.ellipse(e.x, e.y - 10 * squish, 16, 11 * squish, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.shadowBlur = 0;
+      ctx.fillStyle = "#ffffff";
+      ctx.beginPath();
+      ctx.arc(e.x - 5 + e.dir * 3, e.y - 12, 2.2, 0, Math.PI * 2);
+      ctx.arc(e.x + 5 + e.dir * 3, e.y - 12, 2.2, 0, Math.PI * 2);
+      ctx.fill();
+    } else if (e.type === "drone") {
+      ctx.shadowColor = "#ffd166";
+      ctx.shadowBlur = 14;
+      ctx.strokeStyle = "#ffd166";
+      ctx.fillStyle = "rgba(255,209,102,0.25)";
+      ctx.lineWidth = 2.5;
+      ctx.beginPath();
+      ctx.moveTo(e.x, e.y - 13);
+      ctx.lineTo(e.x + 13, e.y);
+      ctx.lineTo(e.x, e.y + 13);
+      ctx.lineTo(e.x - 13, e.y);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+      ctx.shadowBlur = 0;
+      ctx.fillStyle = "#ffffff";
+      ctx.beginPath();
+      ctx.arc(e.x, e.y, 2.6, 0, Math.PI * 2);
+      ctx.fill();
+      // rotor
+      ctx.strokeStyle = "rgba(255,255,255,0.5)";
+      const r = Math.sin(g.current.t * 20) * 8;
+      ctx.beginPath();
+      ctx.moveTo(e.x - 10, e.y - 15);
+      ctx.lineTo(e.x + 10, e.y - 15 + r * 0.1);
+      ctx.stroke();
+    } else if (e.type === "hopper") {
+      const stretch = e.grounded
+        ? 1 + Math.sin(g.current.t * 8 + e.baseX) * 0.1
+        : Math.max(0.7, Math.min(1.35, 1 - e.vy * 0.0006));
+      ctx.shadowColor = "#6ee7ff";
+      ctx.shadowBlur = 14;
+      ctx.fillStyle = "#6ee7ff";
+      ctx.beginPath();
+      ctx.ellipse(e.x, e.y - 12 * stretch, 14, 12 * stretch, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.shadowBlur = 0;
+      ctx.fillStyle = "#0a1a3a";
+      ctx.beginPath();
+      ctx.arc(e.x - 4, e.y - 14 * stretch, 2.2, 0, Math.PI * 2);
+      ctx.arc(e.x + 4, e.y - 14 * stretch, 2.2, 0, Math.PI * 2);
+      ctx.fill();
+      if (e.grounded && e.hopT < 0.25) {
+        // zıplamak üzere: uyarı işareti
+        ctx.fillStyle = "rgba(255,255,255,0.8)";
+        ctx.font = "bold 11px monospace";
+        ctx.fillText("!", e.x - 2, e.y - 32);
+      }
+    } else if (e.type === "ghost") {
+      const bob = Math.sin(g.current.t * 1.6 + e.phase);
+      ctx.globalAlpha = 0.7 + Math.sin(g.current.t * 3 + e.phase) * 0.12;
+      ctx.shadowColor = "#cbb3ff";
+      ctx.shadowBlur = 16;
+      ctx.fillStyle = "#8f7bff";
+      ctx.beginPath();
+      ctx.arc(e.x, e.y - 14, 13, Math.PI, 0);
+      ctx.lineTo(e.x + 13, e.y - 2);
+      ctx.quadraticCurveTo(e.x + 6, e.y + 5 + bob * 2, e.x, e.y - 2);
+      ctx.quadraticCurveTo(e.x - 6, e.y - 6 - bob * 2, e.x - 13, e.y - 2);
+      ctx.closePath();
+      ctx.fill();
+      ctx.shadowBlur = 0;
+      ctx.fillStyle = "#0d0221";
+      ctx.beginPath();
+      ctx.arc(e.x - 4, e.y - 16, 2.4, 0, Math.PI * 2);
+      ctx.arc(e.x + 4, e.y - 16, 2.4, 0, Math.PI * 2);
+      ctx.fill();
+    } else if (e.type === "spiky") {
+      ctx.shadowColor = "#ff3b2b";
+      ctx.shadowBlur = 10;
+      ctx.fillStyle = "#2a1a3a";
+      ctx.beginPath();
+      ctx.ellipse(e.x, e.y - 10, 15, 10, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.shadowBlur = 0;
+      ctx.fillStyle = "#ff3b2b";
+      for (let i = -1; i <= 1; i += 1) {
+        ctx.beginPath();
+        ctx.moveTo(e.x + i * 8 - 4, e.y - 17);
+        ctx.lineTo(e.x + i * 8, e.y - 28);
+        ctx.lineTo(e.x + i * 8 + 4, e.y - 17);
+        ctx.closePath();
+        ctx.fill();
+      }
+      ctx.fillStyle = "#ffffff";
+      ctx.beginPath();
+      ctx.arc(e.x - 4 + e.dir * 3, e.y - 12, 2, 0, Math.PI * 2);
+      ctx.arc(e.x + 4 + e.dir * 3, e.y - 12, 2, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.restore();
+  }
+
+  function drawGuardian(ctx, gd) {
+    if (!gd || gd.dead) return;
+    const gc = level.theme.guardianColor || "#ff2bd6";
+    const bs = gd.boss ? 1.35 : 1; // boss ölçeği
+    ctx.save();
+    const flash = gd.hitFlash > 0 && Math.floor(gd.hitFlash * 12) % 2 === 0;
+    ctx.shadowColor = gc;
+    ctx.shadowBlur = gd.boss ? 34 : 22;
+    ctx.fillStyle = flash ? "#ffffff" : gc;
+    const squish = 1 + Math.sin(g.current.t * 4) * 0.06;
+    ctx.beginPath();
+    ctx.ellipse(gd.x, gd.y - 22 * bs * squish, 27 * bs, 20 * bs * squish, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.shadowBlur = 0;
+    ctx.fillStyle = "#ffffff";
+    for (let i = -1; i <= 1; i += 1) {
+      ctx.beginPath();
+      ctx.arc(gd.x + i * 9 * bs + gd.dir * 4 * bs, gd.y - 24 * bs, 2.8 * bs, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    // can göstergeleri
+    ctx.fillStyle = "#ffd166";
+    for (let i = 0; i < gd.maxHp; i += 1) {
+      const px = gd.x - (gd.maxHp - 1) * 7 + i * 14;
+      ctx.globalAlpha = i < gd.hp ? 1 : 0.2;
+      ctx.beginPath();
+      ctx.arc(px, gd.y - 52 * bs - 6, gd.boss ? 5 : 4, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    // isim etiketi
+    ctx.globalAlpha = 0.9;
+    ctx.fillStyle = gd.boss ? "#ffd166" : gc;
+    ctx.font = "bold " + (gd.boss ? 13 : 10) + "px 'Courier New', monospace";
+    ctx.textAlign = "center";
+    ctx.fillText(
+      gd.boss ? "☠ BOSS: " + (level.theme.guardianName || "MUHAFIZ") : level.theme.guardianName || "MUHAFIZ",
+      gd.x,
+      gd.y - 66 * bs - 12
+    );
+    ctx.restore();
+  }
+
+  function render(ctx) {
+    const s = g.current;
+    const p = s.p;
+    const color = conf.current.color;
+    const T = level.theme;
+
+    ctx.save();
+    // gökyüzü
+    const grad = ctx.createLinearGradient(0, 0, 0, H);
+    grad.addColorStop(0, T.skyTop);
+    grad.addColorStop(0.6, T.skyMid);
+    grad.addColorStop(1, T.skyBot);
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, W, H);
+
+    // fırtına şimşeği
+    if (T.weather === "storm" && s.flash > 0) {
+      ctx.fillStyle = "rgba(215,195,255," + (0.5 * (s.flash / 0.22)).toFixed(3) + ")";
+      ctx.fillRect(0, 0, W, H);
+    }
+
+    if (s.shake > 0) {
+      ctx.translate((Math.random() - 0.5) * s.shake, (Math.random() - 0.5) * s.shake);
+    }
+
+    // yıldızlar (sabit ekran)
+    ctx.save();
+    for (let i = 0; i < 30; i += 1) {
+      const sx = (i * 137.5) % W;
+      const sy = (i * 61.8) % 240;
+      ctx.globalAlpha = 0.3 + 0.3 * Math.sin(s.t * 2 + i);
+      ctx.fillStyle = "#ffffff";
+      ctx.fillRect(sx, sy, 1.6, 1.6);
+    }
+    ctx.restore();
+
+    // sentez güneşi
+    ctx.save();
+    ctx.shadowColor = T.sun;
+    ctx.shadowBlur = 40;
+    ctx.fillStyle = T.sun;
+    ctx.beginPath();
+    ctx.arc(W - 190, 240, 78, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.shadowBlur = 0;
+    ctx.fillStyle = T.sunDark;
+    for (let i = 0; i < 6; i += 1) {
+      ctx.fillRect(W - 272, 205 + i * 13 + Math.sin(s.t * 0.8) * 2, 170, 5 + i * 1.4);
+    }
+    ctx.restore();
+
+    // hava efektleri (ekran uzayı)
+    if (T.weather === "snow") {
+      ctx.fillStyle = "rgba(255,255,255,0.6)";
+      for (let i = 0; i < 34; i += 1) {
+        const fx = (i * 131.7 + Math.sin(s.t * 0.7 + i * 2.1) * 26 + s.t * 6) % W;
+        const fy2 = (i * 67.3 + s.t * 42) % (H - 60);
+        ctx.beginPath();
+        ctx.arc(fx, fy2, 1.6 + (i % 3) * 0.5, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    } else if (T.weather === "ember") {
+      ctx.fillStyle = "rgba(255,150,60,0.7)";
+      for (let i = 0; i < 22; i += 1) {
+        const fx = (i * 151.3 + Math.sin(s.t + i) * 18) % W;
+        const fy2 = H - 30 - ((i * 53.7 + s.t * 55) % (H - 60));
+        ctx.fillRect(fx, fy2, 2, 2);
+      }
+    } else if (T.weather === "storm") {
+      ctx.strokeStyle = "rgba(180,200,255,0.22)";
+      ctx.lineWidth = 1;
+      for (let i = 0; i < 26; i += 1) {
+        const fx = (i * 151.3 + s.t * 130) % (W + 60) - 30;
+        const fy2 = (i * 89.7 + s.t * 620) % H;
+        ctx.beginPath();
+        ctx.moveTo(fx, fy2);
+        ctx.lineTo(fx - 6, fy2 + 14);
+        ctx.stroke();
+      }
+    } else if (T.weather === "void") {
+      // kuantum boşluğu: yükselen ışık zerreleri
+      for (let i = 0; i < 20; i += 1) {
+        const fx = (i * 173.1 + Math.sin(s.t * 0.5 + i * 1.7) * 30) % W;
+        const fy2 = H - 20 - ((i * 97.3 + s.t * 26) % (H - 40));
+        ctx.globalAlpha = 0.25 + 0.3 * Math.abs(Math.sin(s.t * 2 + i));
+        ctx.fillStyle = "#e8d5ff";
+        ctx.fillRect(fx, fy2, 2, 2);
+      }
+      ctx.globalAlpha = 1;
+    }
+
+    // hız çizgileri (⚡ hız artışı sırasında: ekran kenarında uçuşan çizgiler)
+    if (s.boostT > 0) {
+      ctx.save();
+      ctx.strokeStyle = "rgba(255,209,102,0.35)";
+      ctx.lineWidth = 2;
+      for (let i = 0; i < 11; i += 1) {
+        const ly = (i * 61.7 + Math.sin(s.t * 2 + i) * 8) % H;
+        const lx = W - ((s.t * 1300 + i * 211) % (W + 240));
+        ctx.globalAlpha = 0.2 + 0.25 * Math.sin(s.t * 6 + i);
+        ctx.beginPath();
+        ctx.moveTo(lx, ly);
+        ctx.lineTo(lx + 90, ly);
+        ctx.stroke();
+      }
+      ctx.restore();
+    }
+
+    // lav parıltısı (lava teması: zeminin altında eriyen lav)
+    if (T.id === "lava") {
+      const lg = ctx.createLinearGradient(0, H - 52, 0, H);
+      lg.addColorStop(0, "rgba(255,90,20,0)");
+      lg.addColorStop(1, "rgba(255,120,20,0.5)");
+      ctx.fillStyle = lg;
+      ctx.fillRect(0, H - 52, W, 52);
+    }
+
+    // uzak ızgara (paralaks)
+    ctx.save();
+    ctx.translate(-s.cam * 0.3, 0);
+    ctx.strokeStyle = T.grid;
+    ctx.lineWidth = 1;
+    for (let x = -200; x < level.length + 400; x += 90) {
+      ctx.beginPath();
+      ctx.moveTo(x, 400);
+      ctx.lineTo(x - 120, H);
+      ctx.stroke();
+    }
+    for (let i = 1; i < 5; i += 1) {
+      ctx.beginPath();
+      ctx.moveTo(-200, 400 + i * i * 9);
+      ctx.lineTo(level.length + 400, 400 + i * i * 9);
+      ctx.stroke();
+    }
+    ctx.restore();
+
+    // dünya
+    ctx.save();
+    ctx.translate(-s.cam, 0);
+
+    // platformlar
+    level.platforms.forEach((pl) => {
+      if (pl.x + pl.w < s.cam - 40 || pl.x > s.cam + W + 40) return;
+      const c = pl.float ? T.float : T.ground;
+      const fillC = pl.ice ? "rgba(14,44,84,0.9)" : "#0d0220";
+      if (pl.ice) {
+        ctx.fillStyle = "rgba(200,240,255,0.12)";
+        ctx.fillRect(pl.x, pl.y, pl.w, pl.h);
+      }
+      ctx.save();
+      ctx.fillStyle = fillC;
+      ctx.fillRect(pl.x, pl.y, pl.w, pl.h);
+      ctx.shadowColor = c;
+      ctx.shadowBlur = 12;
+      ctx.strokeStyle = c;
+      ctx.lineWidth = 2.5;
+      ctx.beginPath();
+      ctx.moveTo(pl.x, pl.y);
+      ctx.lineTo(pl.x + pl.w, pl.y);
+      ctx.stroke();
+      ctx.restore();
+    });
+
+    // dikenler
+    level.spikes.forEach((sp) => {
+      if (sp.x + sp.w < s.cam - 40 || sp.x > s.cam + W + 40) return;
+      ctx.save();
+      ctx.shadowColor = T.spike;
+      ctx.shadowBlur = 10;
+      ctx.fillStyle = T.spike;
+      const n = Math.floor(sp.w / 14);
+      for (let i = 0; i < n; i += 1) {
+        const bx = sp.x + i * (sp.w / n);
+        ctx.beginPath();
+        ctx.moveTo(bx, sp.y + sp.h);
+        ctx.lineTo(bx + sp.w / n / 2, sp.y - 2);
+        ctx.lineTo(bx + sp.w / n, sp.y + sp.h);
+        ctx.closePath();
+        ctx.fill();
+      }
+      ctx.restore();
+    });
+
+    // küreler
+    level.orbs.forEach((o) => {
+      if (o.taken) return;
+      if (o.x < s.cam - 40 || o.x > s.cam + W + 40) return;
+      const pu = 1 + Math.sin(s.t * 4 + o.x * 0.05) * 0.2;
+      ctx.save();
+      ctx.shadowColor = T.orb;
+      ctx.shadowBlur = 12;
+      ctx.fillStyle = T.orb;
+      ctx.beginPath();
+      ctx.arc(o.x, o.y, 5 * pu, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    });
+
+    // kalp çekirdekleri
+    level.hearts.forEach((h) => {
+      if (h.taken) return;
+      if (h.x < s.cam - 40 || h.x > s.cam + W + 40) return;
+      const pu = 1 + Math.sin(s.t * 3) * 0.15;
+      ctx.save();
+      ctx.shadowColor = "#ff2b5e";
+      ctx.shadowBlur = 16;
+      ctx.fillStyle = "#ff2b5e";
+      ctx.font = "bold " + Math.round(20 * pu) + "px 'Courier New', monospace";
+      ctx.textAlign = "center";
+      ctx.fillText("♥", h.x, h.y + 6 * pu);
+      ctx.restore();
+    });
+
+    // güçlendirme çekirdekleri
+    level.powerups.forEach((pu) => {
+      if (pu.taken) return;
+      if (pu.x < s.cam - 40 || pu.x > s.cam + W + 40) return;
+      const bob = Math.sin(s.t * 3 + pu.x * 0.02) * 5;
+      const icon =
+        pu.type === "shield"
+          ? "⛨"
+          : pu.type === "magnet"
+          ? "🧲"
+          : pu.type === "orb2"
+          ? "✦"
+          : "⚡";
+      const col =
+        pu.type === "shield"
+          ? "#00e5ff"
+          : pu.type === "magnet"
+          ? "#b967ff"
+          : pu.type === "orb2"
+          ? "#39ff88"
+          : "#ffd166";
+      ctx.save();
+      ctx.shadowColor = col;
+      ctx.shadowBlur = 14;
+      ctx.strokeStyle = col;
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.arc(pu.x, pu.y + bob, 15, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.globalAlpha = 0.25;
+      ctx.fillStyle = col;
+      ctx.fill();
+      ctx.globalAlpha = 1;
+      ctx.font = "13px monospace";
+      ctx.textAlign = "center";
+      ctx.fillStyle = "#ffffff";
+      ctx.fillText(icon, pu.x, pu.y + bob + 5);
+      ctx.restore();
+    });
+
+    // gizli volt depoları
+    level.caches.forEach((c) => {
+      if (c.taken) return;
+      if (c.x < s.cam - 40 || c.x > s.cam + W + 40) return;
+      const bob = Math.sin(s.t * 2.4 + c.x * 0.01) * 4;
+      ctx.save();
+      ctx.shadowColor = "#ffd166";
+      ctx.shadowBlur = 18;
+      ctx.fillStyle = "#ffd166";
+      ctx.font = "bold 22px 'Courier New', monospace";
+      ctx.textAlign = "center";
+      ctx.fillText("◈", c.x, c.y + bob + 7);
+      ctx.restore();
+    });
+
+    // düşmanlar ve muhafız
+    level.enemies.forEach((e) => drawEnemy(ctx, e));
+    drawGuardian(ctx, level.guardian);
+
+    // portal
+    const portal = level.portal;
+    ctx.save();
+    ctx.shadowColor = "#39ff88";
+    ctx.shadowBlur = 24;
+    ctx.strokeStyle = "#39ff88";
+    ctx.lineWidth = 3;
+    const pr = 26 + Math.sin(s.t * 3) * 3;
+    ctx.beginPath();
+    ctx.arc(portal.x, portal.y, pr, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.globalAlpha = 0.5;
+    ctx.beginPath();
+    ctx.arc(portal.x, portal.y, pr - 10, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.globalAlpha = 1;
+    // portal parçacıkları
+    for (let i = 0; i < 5; i += 1) {
+      const ph = (s.t * 40 + i * 37) % 60;
+      ctx.globalAlpha = 1 - ph / 60;
+      ctx.fillStyle = "#39ff88";
+      ctx.fillRect(portal.x - 2 + Math.sin(i * 2.4) * 8, portal.y + 20 - ph, 3, 3);
+    }
+    ctx.restore();
+
+    // parçacıklar
+    s.parts.forEach((pt) => {
+      ctx.save();
+      ctx.globalAlpha = clamp(pt.life / pt.maxLife, 0, 1);
+      ctx.fillStyle = pt.color;
+      ctx.beginPath();
+      ctx.arc(pt.x, pt.y, pt.size, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    });
+
+    // uçan yazılar (kombo, ödül)
+    s.texts.forEach((tx) => {
+      ctx.save();
+      ctx.globalAlpha = clamp(tx.life, 0, 1);
+      ctx.fillStyle = tx.color;
+      ctx.font = "bold 13px 'Courier New', monospace";
+      ctx.textAlign = "center";
+      ctx.shadowColor = tx.color;
+      ctx.shadowBlur = 8;
+      ctx.fillText(tx.txt, tx.x, tx.y);
+      ctx.restore();
+    });
+
+    // oyuncu izi (hız/atkı sırasında)
+    s.trail.forEach((tp) => {
+      ctx.save();
+      ctx.globalAlpha = clamp(tp.life, 0, 1) * 0.5;
+      ctx.fillStyle = tp.color;
+      ctx.beginPath();
+      ctx.arc(tp.x, tp.y, Math.max(0.05, 3 * tp.life), 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    });
+
+    // kahraman
+    drawStick(ctx, p, color);
+
+    ctx.restore();
+
+    // HUD (ekran)
+    ctx.save();
+    ctx.font = "bold 20px 'Courier New', monospace";
+    ctx.textAlign = "left";
+    for (let i = 0; i < p.maxHearts; i += 1) {
+      ctx.globalAlpha = i < p.hearts ? 1 : 0.18;
+      ctx.fillStyle = "#ff2b5e";
+      ctx.shadowColor = "#ff2b5e";
+      ctx.shadowBlur = 8;
+      ctx.fillText("♥", 20 + i * 26, 34);
+    }
+    ctx.globalAlpha = 1;
+    ctx.shadowBlur = 0;
+    ctx.fillStyle = "#00e5ff";
+    ctx.font = "bold 17px 'Courier New', monospace";
+    ctx.fillText("◍ " + s.orbsCollected, 20, 62);
+    // güçlendirme göstergeleri
+    let hy = 88;
+    const drawPw = (label, frac, col) => {
+      ctx.fillStyle = col;
+      ctx.shadowColor = col;
+      ctx.shadowBlur = 8;
+      ctx.font = "bold 15px 'Courier New', monospace";
+      ctx.textAlign = "left";
+      ctx.fillText(label, 20, hy);
+      ctx.shadowBlur = 0;
+      ctx.fillStyle = "rgba(255,255,255,0.15)";
+      ctx.fillRect(48, hy - 10, 60, 4);
+      ctx.fillStyle = col;
+      ctx.fillRect(48, hy - 10, 60 * frac, 4);
+      hy += 22;
+    };
+    if (s.shield) drawPw("⛨", 1, "#00e5ff");
+    if (s.magnetT > 0) drawPw("🧲", s.magnetT / 9, "#b967ff");
+    if (s.orb2T > 0) drawPw("✦", s.orb2T / 8, "#39ff88");
+    if (s.boostT > 0) drawPw("⚡", s.boostT / 8, "#ffd166");
+    ctx.textAlign = "center";
+    ctx.fillStyle = "#ff2bd6";
+    ctx.font = "bold 14px 'Courier New', monospace";
+    ctx.fillText(
+      conf.current.endless
+        ? "∞ SONSUZ · SEKTÖR " + conf.current.sector + " · " + T.name.toUpperCase()
+        : "SEKTÖR " + conf.current.sector + "/30 · " + T.name.toUpperCase(),
+      W / 2,
+      30
+    );
+    if (conf.current.sector % 10 === 0) {
+      ctx.fillStyle = "#ffd166";
+      ctx.font = "bold 12px 'Courier New', monospace";
+      ctx.fillText("☠ BOSS SEKTÖRÜ", W / 2, 48);
+    } else if (conf.current.sector % 5 === 0) {
+      ctx.fillStyle = "#ffd166";
+      ctx.font = "11px 'Courier New', monospace";
+      ctx.fillText("★ MUHAFIZ SEKTÖRÜ", W / 2, 48);
+    }
+    // ilerleme
+    const frac = clamp(p.x / portal.x, 0, 1);
+    ctx.fillStyle = "rgba(255,255,255,0.15)";
+    ctx.fillRect(W / 2 - 120, H - 26, 240, 5);
+    ctx.fillStyle = "#39ff88";
+    ctx.shadowColor = "#39ff88";
+    ctx.shadowBlur = 8;
+    ctx.fillRect(W / 2 - 120, H - 26, 240 * frac, 5);
+    // boss giriş sahnesi
+    if (s.introT > 0) {
+      const ia = Math.min(1, s.introT / 0.6);
+      ctx.globalAlpha = ia;
+      ctx.fillStyle = "#ffd166";
+      ctx.shadowColor = "#ffd166";
+      ctx.shadowBlur = 30;
+      ctx.font = "bold 44px 'Courier New', monospace";
+      ctx.textAlign = "center";
+      ctx.fillText("☠ BOSS", W / 2, H / 2 - 30);
+      ctx.font = "bold 16px 'Courier New', monospace";
+      ctx.fillText(
+        (T.guardianName || "MUHAFIZ") + " · " + (level.guardian ? level.guardian.maxHp : 0) + " CAN",
+        W / 2,
+        H / 2 + 2
+      );
+      ctx.font = "11px 'Courier New', monospace";
+      ctx.globalAlpha = ia * 0.7;
+      ctx.fillText("üstüne inerek ez: " + (level.guardian ? level.guardian.maxHp : 0) + " kez", W / 2, H / 2 + 26);
+      ctx.globalAlpha = 1;
+      ctx.shadowBlur = 0;
+    }
+    ctx.restore();
+  }
+
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    const ctx = canvas.getContext("2d");
+    let raf = 0;
+    let last = performance.now();
+    if (soundOn !== false) {
+      startMusic();
+    }
+    // boss sektörü: giriş sesi
+    if (conf.current.level.guardian && conf.current.level.guardian.boss) {
+      sfx("boss");
+    }
+
+    const watch = [
+      "Space", "KeyW", "ArrowUp", "KeyS", "ArrowDown",
+      "KeyA", "ArrowLeft", "KeyD", "ArrowRight", "ShiftLeft", "ShiftRight", "KeyK",
+    ];
+    const onDown = (ev) => {
+      if (watch.indexOf(ev.code) >= 0) ev.preventDefault();
+      if ((ev.code === "Space" || ev.code === "KeyW" || ev.code === "ArrowUp") && !ev.repeat) {
+        input.current.jump = true;
+        input.current.jumpHeld = true;
+      }
+      if (ev.code === "ShiftLeft" || ev.code === "ShiftRight" || ev.code === "KeyK") {
+        input.current.dash = true;
+      }
+      input.current.keys[ev.code] = true;
+    };
+    const onUp = (ev) => {
+      input.current.keys[ev.code] = false;
+      if (ev.code === "Space" || ev.code === "KeyW" || ev.code === "ArrowUp") {
+        input.current.jumpHeld = false;
+      }
+    };
+    window.addEventListener("keydown", onDown);
+    window.addEventListener("keyup", onUp);
+
+    let errCount = 0;
+    const loop = (now) => {
+      const dt = Math.min((now - last) / 1000, 0.033);
+      last = now;
+      try {
+        if (g.current) {
+          if (g.current.freeze > 0) {
+            g.current.freeze -= dt;
+          } else {
+            step(dt);
+          }
+        }
+      } catch (err) {
+        // tek kare hatası oyunu öldürmesin: döngü yaşasın
+        errCount += 1;
+        if (errCount <= 3 && err && err.stack) console.error(err.stack);
+      }
+      try {
+        if (g.current) render(ctx);
+      } catch (err) {
+        errCount += 1;
+        if (errCount <= 3 && err && err.stack) console.error(err.stack);
+      }
+      raf = requestAnimationFrame(loop);
+    };
+    raf = requestAnimationFrame(loop);
+    return () => {
+      cancelAnimationFrame(raf);
+      stopMusic();
+      window.removeEventListener("keydown", onDown);
+      window.removeEventListener("keyup", onUp);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  function nextEndless() {
+    const s = g.current;
+    if (!s) return;
+    const nextHearts = Math.min(s.p.maxHearts, s.p.hearts + 1);
+    cb.current.onEndlessNext(nextHearts);
+  }
+
+  // --- dokunmatik ---
+  const holdDir = (dir) => ({
+    style: { touchAction: "none" },
+    onPointerDown: (ev) => {
+      ev.preventDefault();
+      input.current.touchDir = dir;
+    },
+    onPointerUp: () => {
+      input.current.touchDir = 0;
+    },
+    onPointerCancel: () => {
+      input.current.touchDir = 0;
+    },
+    onPointerLeave: () => {
+      input.current.touchDir = 0;
+    },
+  });
+
+  return (
+    <div className="min-h-screen volt-bg p-3 sm:p-6">
+      <div className="mx-auto max-w-5xl">
+        <div className="mb-3 flex items-center justify-between">
+          <p className="font-mono text-sm tracking-widest text-white/60">
+            <span style={{ color: save.color }}>{conf.current.name}</span>
+            <span className="mx-2 text-white/25">·</span>
+            SEKTÖR {conf.current.sector}
+          </p>
+          <div className="flex items-center gap-2">
+            <button
+              className="rounded border border-white/20 px-3 py-1 font-mono text-xs text-white/70 hover:bg-white/10"
+              onClick={onToggleSound}
+            >
+              {soundOn === false ? "🔇" : "🔊"}
+            </button>
+            <button
+              className="rounded border border-white/20 px-3 py-1 font-mono text-xs text-white/70 hover:bg-white/10"
+              onClick={cb.current.onExit}
+            >
+              ✕ Ayrıl
+            </button>
+          </div>
+        </div>
+
+        <div className="relative overflow-hidden rounded-xl border border-white/10 shadow-[0_0_50px_rgba(255,43,214,0.15)]">
+          <canvas
+            ref={canvasRef}
+            width={W}
+            height={H}
+            className="block h-auto w-full touch-none"
+          />
+
+          {/* dokunmatik kontroller */}
+          <div className="touch-only absolute bottom-3 left-3 items-center gap-2">
+            <button
+              className="h-14 w-14 rounded-full border-2 border-white/40 bg-white/10 font-mono text-lg text-white/80 active:bg-white/25"
+              {...holdDir(-1)}
+            >
+              ◀
+            </button>
+            <button
+              className="h-14 w-14 rounded-full border-2 border-white/40 bg-white/10 font-mono text-lg text-white/80 active:bg-white/25"
+              {...holdDir(1)}
+            >
+              ▶
+            </button>
+          </div>
+          <div className="touch-only absolute bottom-3 right-3 flex-col items-end gap-2">
+            {derived.canDash && (
+              <button
+                className="h-12 w-12 rounded-full border-2 border-[#ffd166]/60 bg-[#ffd166]/10 font-mono text-[10px] text-[#ffd166] active:bg-[#ffd166]/30"
+                style={{ touchAction: "none" }}
+                onPointerDown={(ev) => {
+                  ev.preventDefault();
+                  input.current.dash = true;
+                }}
+              >
+                ATIL
+              </button>
+            )}
+            <button
+              className="h-16 w-16 rounded-full border-2 border-[#00e5ff]/60 bg-[#00e5ff]/10 font-mono text-xs text-[#00e5ff] active:bg-[#00e5ff]/30"
+              style={{ touchAction: "none" }}
+              onPointerDown={(ev) => {
+                ev.preventDefault();
+                input.current.jump = true;
+                input.current.jumpHeld = true;
+              }}
+              onPointerUp={() => {
+                input.current.jumpHeld = false;
+              }}
+              onPointerCancel={() => {
+                input.current.jumpHeld = false;
+              }}
+              onPointerLeave={() => {
+                input.current.jumpHeld = false;
+              }}
+            >
+              ZIPLA
+            </button>
+          </div>
+
+          {/* sonuç ekranı */}
+          {result && (
+            <div className="absolute inset-0 flex items-center justify-center bg-black/70 p-4 backdrop-blur-sm">
+              <div className="w-full max-w-sm rounded-2xl border border-white/15 bg-[#12042e] p-6 text-center shadow-[0_0_60px_rgba(255,43,214,0.35)]">
+                <div
+                  className={
+                    "font-mono text-3xl font-black tracking-widest " +
+                    (result.completed ? "text-[#39ff88]" : "text-[#ff2b5e]")
+                  }
+                  style={{ textShadow: "0 0 18px currentColor" }}
+                >
+                  {result.completed ? "SEKTÖR TEMİZLENDİ" : "DÜŞTÜN"}
+                </div>
+                <p className="mt-2 font-mono text-sm text-white/70">
+                  ◍ {result.orbs} küre toplandı
+                </p>
+                <p className="mt-1 font-mono text-[11px] text-white/50">
+                  ⨯ {result.kills || 0} ezme · en iyi kombo x{result.bestCombo || 0} ·{" "}
+                  {result.time || 0}s
+                </p>
+                {result.guardianKilled && (
+                  <p className="mt-1 font-mono text-xs text-[#ffd166]">
+                    {result.bossKilled
+                      ? "☠ BOSS devrildi — kesin efsane parça ödülü yolda"
+                      : "★ Muhafız devrildi — hediye parça ödülü yolda"}
+                  </p>
+                )}
+                {result.completed ? (
+                  <p className="mt-2 font-mono text-[11px] leading-relaxed text-white/50">
+                    ödüller atölyeye yazıldı: küreler volta dönüştü.
+                    {conf.current.endless
+                      ? " zincir devam ediyor: sıradaki sektör +1 can ile gelir."
+                      : conf.current.sector % 5 === 0
+                      ? " muhafız sektörü bitti, sıradaki sector temiz."
+                      : ""}
+                  </p>
+                ) : conf.current.endless ? (
+                  <p className="mt-2 font-mono text-[11px] leading-relaxed text-white/50">
+                    sonsuz koşu bitti: {result.chain || 0} sektör temizledin.
+                    rekorun atölyeye yazıldı.
+                  </p>
+                ) : (
+                  <p className="mt-2 font-mono text-[11px] leading-relaxed text-white/50">
+                    topladığın kürelerin yarısı seni terk etti. atölyede güçlen
+                    ve geri gel.
+                  </p>
+                )}
+                <div className="mt-6 flex flex-col gap-2">
+                  {result.completed && conf.current.endless ? (
+                    <>
+                      <button
+                        className="w-full rounded-lg border border-[#ff2bd6]/60 bg-[#ff2bd6]/15 py-2.5 font-mono text-sm font-bold text-[#ff2bd6] hover:bg-[#ff2bd6]/30"
+                        onClick={nextEndless}
+                      >
+                        ⚡ SONRAKİ SEKTÖR (+1 ♥)
+                      </button>
+                      <button
+                        className="w-full rounded-lg border border-white/25 bg-white/5 py-2.5 font-mono text-sm text-white/80 hover:bg-white/15"
+                        onClick={cb.current.onExit}
+                      >
+                        Ayrıl
+                      </button>
+                    </>
+                  ) : result.completed ? (
+                    <>
+                      <button
+                        className="w-full rounded-lg border border-[#ff2bd6]/60 bg-[#ff2bd6]/15 py-2.5 font-mono text-sm font-bold text-[#ff2bd6] hover:bg-[#ff2bd6]/30"
+                        onClick={cb.current.onNext}
+                      >
+                        ⚡ SONRAKİ SEKTÖR
+                      </button>
+                      <button
+                        className="w-full rounded-lg border border-white/25 bg-white/5 py-2.5 font-mono text-sm text-white/80 hover:bg-white/15"
+                        onClick={cb.current.onExit}
+                      >
+                        Atölyeye Dön
+                      </button>
+                    </>
+                  ) : conf.current.endless ? (
+                    <button
+                      className="w-full rounded-lg border border-white/25 bg-white/5 py-2.5 font-mono text-sm text-white/80 hover:bg-white/15"
+                      onClick={cb.current.onExit}
+                    >
+                      Atölyeye Dön
+                    </button>
+                  ) : (
+                    <>
+                      <button
+                        className="w-full rounded-lg border border-[#00e5ff]/60 bg-[#00e5ff]/10 py-2.5 font-mono text-sm font-bold text-[#00e5ff] hover:bg-[#00e5ff]/25"
+                        onClick={cb.current.onRetry}
+                      >
+                        ↻ Tekrar Dene
+                      </button>
+                      <button
+                        className="w-full rounded-lg border border-white/25 bg-white/5 py-2.5 font-mono text-sm text-white/80 hover:bg-white/15"
+                        onClick={cb.current.onExit}
+                      >
+                        Atölyeye Dön
+                      </button>
+                    </>
+                  )}
+                </div>
+              </div>
+            </div>
+          )}
+        </div>
+
+        <p className="mt-3 font-mono text-[11px] text-white/40">
+          ←→ / A D hareket · SPACE zıpla
+          {derived.canDouble ? " (havada tekrar: çift zıplama)" : ""} ·{" "}
+          {derived.canDash
+            ? "SHIFT atıl" + (derived.canAirDash ? " (havada da bir kez)" : "")
+            : "SHIFT: atılma SV 2'de açılır"}{" "}
+          · düşmanların üstüne in: ez · dikenlerden ve boşluktan uzak dur ·{" "}
+          ⛨ kalkan 🧲 mıknatıs ⚡ hız ✦ çift küre: çekirdekleri topla
+        </p>
+      </div>
+    </div>
+  );
+}
+
+
+
+
+
+
+
+
+
+
+
+// hata sınırı: oyun bir hata yutarsa uygulama kapanmasın, kurtarma paneli çıksın
+class ErrorBoundary extends React.Component {
+  constructor(props) {
+    super(props);
+    this.state = { err: null };
+  }
+  static getDerivedStateFromError(err) {
+    return { err: err || new Error("bilinmeyen hata") };
+  }
+  componentDidCatch(err) {
+    if (err && err.stack) {
+      // hata izini konsola yaz: geliştirici görebilsin
+      console.error(err.stack);
+    }
+  }
+  render() {
+    if (this.state.err) {
+      return (
+        <div className="relative flex min-h-screen items-center justify-center volt-bg p-4">
+          <div className="pointer-events-none absolute inset-0 volt-grid opacity-40" />
+          <div className="relative w-full max-w-md rounded-2xl border border-[#ff2b5e]/40 bg-[#12042e]/90 p-8 text-center shadow-[0_0_50px_rgba(255,43,94,0.25)]">
+            <p className="font-mono text-2xl font-black tracking-widest text-[#ff2b5e]">
+              SİSTEM HATASI
+            </p>
+            <p className="mt-3 font-mono text-[11px] leading-relaxed text-white/60">
+              oyun toparlanamayan bir hatayla karşılaştı. kaydın ve puanların
+              güvende: aşağıdaki düğmeyle kaldığın yerden devam et.
+            </p>
+            <button
+              className="mt-6 w-full rounded-lg border border-[#00e5ff]/60 bg-[#00e5ff]/10 py-3 font-mono text-sm font-bold text-[#00e5ff] hover:bg-[#00e5ff]/25"
+              onClick={() => this.setState({ err: null })}
+            >
+              ↻ TEKRAR BAŞLAT
+            </button>
+          </div>
+        </div>
+      );
+    }
+    return this.props.children;
+  }
+}
+
+function GameApp() {
+  const [save, setSave] = useState(() => loadSave());
+  const [screen, setScreen] = useState("login");
+  const [toasts, setToasts] = useState([]);
+  const [runSector, setRunSector] = useState(1);
+  const [runKey, setRunKey] = useState(0);
+  const [endless, setEndless] = useState(null);
+  const [cloudBoard, setCloudBoard] = useState(null);
+
+  const derived = useMemo(() => (save ? computeDerived(save) : null), [save]);
+
+  const soundOn = save && save.settings ? save.settings.sound !== false : true;
+
+  useEffect(() => {
+    setMuted(!soundOn);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [save && save.settings && save.settings.sound]);
+
+  // bulut tablosu: siteye girişte bir kez çek
+  useEffect(() => {
+    if (cloudEnabled()) {
+      cloudFetchBoard().then((b) => {
+        if (b) setCloudBoard(b);
+      });
+    }
+  }, []);
+
+  // görünen tablo: bulut + yerel birleşimi (kendi ismimde yerelim geçerli)
+  const displayBoard = useMemo(() => {
+    const local = loadBoard() || [];
+    if (!cloudBoard || !Array.isArray(cloudBoard)) return local;
+    const map = {};
+    cloudBoard.forEach((e) => {
+      if (e && e.name) map[e.name] = e;
+    });
+    local.forEach((e) => {
+      if (!e || !e.name) return;
+      if (save && e.name === save.name) map[e.name] = e;
+      else if (!map[e.name]) map[e.name] = e;
+    });
+    return Object.keys(map)
+      .map((k) => map[k])
+      .sort((a, b) => (b.score || 0) - (a.score || 0));
+  }, [cloudBoard, save]);
+
+  function pushToast(t) {
+    setToasts((prev) => [...prev, t]);
+  }
+
+  function updateSave(next) {
+    setSave(next);
+    persistSave(next);
+    saveProfile(next); // her isim kendi kaydını sürdürsün
+  }
+
+  function handleEnter(name, color, isContinue, pin) {
+    // mevcut oturumun kaydını kendi profiline yaz
+    if (save && save.name) {
+      saveProfile(save);
+    }
+    let s = null;
+    if (isContinue && save) {
+      s = save;
+    } else {
+      const clean = (name || "").trim();
+      // bu isimde eski kahraman varsa onun kaydına dön
+      s = clean ? loadProfile(clean) : null;
+      if (!s) {
+        s = newSave(clean || "Volt", color);
+      }
+    }
+    if (pin && pin.trim()) {
+      s = {
+        ...s,
+        settings: { ...(s.settings || {}), pin: pin.trim() },
+      };
+    }
+    updateSave(s);
+    syncBoard(s);
+    setScreen("hub");
+  }
+
+  function startRun() {
+    setEndless(null);
+    setRunSector(save.sector);
+    setRunKey((k) => k + 1);
+    setScreen("run");
+  }
+
+  function startEndless() {
+    setEndless({ sector: 1, chain: 0, hearts: null });
+    setRunKey((k) => k + 1);
+    setScreen("run");
+  }
+
+  function handleEndlessNext(hearts) {
+    setEndless((e) =>
+      e
+        ? { sector: e.sector + 1, chain: e.chain + 1, hearts }
+        : e
+    );
+    setRunKey((k) => k + 1);
+  }
+
+  function handleResult(res) {
+    const r = applyRunResult(save, res);
+    updateSave(r.save);
+    syncBoard(r.save);
+    pushToast("◍ " + r.volt + " volt kazandın");
+    pushToast("✦ " + r.xp + " tecrübe");
+    if (res.bossKilled) {
+      pushToast("☠ BOSS devrildi: efsane parça garantili");
+    }
+    if (r.levelsGained > 0) {
+      pushToast("▲ SEVİYE ATLADIN — SV " + r.save.level);
+      sfx("levelup");
+    }
+    if (res.bestCombo >= 3) {
+      pushToast("◈ en iyi kombo: " + res.bestCombo + " ezme zinciri");
+    }
+    if (res.completed && !res.endless && res.sector === 30) {
+      pushToast("🏆 30 SEKTÖR TAMAMLANDI — ŞAMPİYON UNVANI SENİN");
+      sfx("bossDie");
+    }
+    if (r.item) {
+      const rar = RARITIES[r.item.rarity] || { name: "?" };
+      pushToast("★ " + rar.name + " parça bulundu: " + r.item.name);
+    }
+    // bulut puan tablosuna gönder
+    if (cloudEnabled()) {
+      const entry = {
+        name: r.save.name,
+        color: r.save.color,
+        level: r.save.level,
+        sector: r.save.sector,
+        score: playerScore(r.save),
+        bestEndless: (r.save.stats && r.save.stats.bestEndless) || 0,
+        bestCombo: (r.save.stats && r.save.stats.bestCombo) || 0,
+        champion: r.save.sector > 30,
+        pin: (r.save.settings && r.save.settings.pin) || "",
+      };
+      cloudSubmit(entry).then((res) => {
+        if (res && res.ok === false && res.error) {
+          pushToast("☁ " + res.error);
+        }
+        return cloudFetchBoard();
+      }).then((b) => {
+        if (b) setCloudBoard(b);
+      });
+    }
+  }
+
+  function handleRetry() {
+    setRunKey((k) => k + 1);
+  }
+
+  function handleNext() {
+    setRunSector((s) => s + 1);
+    setRunKey((k) => k + 1);
+  }
+
+  function handleExit() {
+    setEndless(null);
+    setScreen("hub");
+  }
+
+  function handleToggleSound() {
+    if (!save) return;
+    const settings = save.settings || { sound: true };
+    const next = {
+      ...save,
+      settings: { ...settings, sound: !(settings.sound !== false) },
+    };
+    setMuted(next.settings.sound === false);
+    updateSave(next);
+  }
+
+  function handleEquip(id) {
+    updateSave(equipItem(save, id));
+  }
+
+  function handleUnequip(slot) {
+    updateSave(unequipSlot(save, slot));
+  }
+
+  function handleSell(id) {
+    const r = sellItem(save, id);
+    if (r) {
+      updateSave(r.save);
+      pushToast("◌ satıldı: +" + r.volt + " volt");
+    }
+  }
+
+  function handleBuyChest(chestId) {
+    const chest = CHESTS.find((c) => c.id === chestId);
+    if (!chest) return;
+    if (save.volt < chest.cost) {
+      pushToast("✗ yeterli volt yok");
+      return;
+    }
+    const next = { ...save, volt: save.volt - chest.cost, items: [...save.items] };
+    const rnd = Math.random;
+    const rarity = rollRarity(rnd, chest.weights);
+    const item = genItem(rnd, rarity);
+    next.items.push(item);
+    updateSave(next);
+    const rar = RARITIES[rarity] || { name: "?" };
+    pushToast("◈ " + rar.name + " çıktı: " + item.name);
+  }
+
+  function handleReset() {
+    try {
+      window.localStorage.removeItem("volt-save-v1");
+    } catch (e) {
+      /* localStorage yok */
+    }
+    setSave(null);
+    setEndless(null);
+    setToasts([]);
+    setScreen("login");
+  }
+
+  if (screen === "login" || !save) {
+    return (
+      <LoginScreen existing={save} onEnter={handleEnter} board={displayBoard} />
+    );
+  }
+
+  if (screen === "run") {
+    return (
+      <Platformer
+        key={runKey}
+        sector={endless ? endless.sector : runSector}
+        save={save}
+        derived={derived}
+        endless={!!endless}
+        chainStart={endless ? endless.chain : 0}
+        initialHearts={endless && endless.hearts ? endless.hearts : null}
+        soundOn={soundOn}
+        onToggleSound={handleToggleSound}
+        onEndlessNext={handleEndlessNext}
+        onResult={handleResult}
+        onRetry={handleRetry}
+        onNext={handleNext}
+        onExit={handleExit}
+      />
+    );
+  }
+
+  return (
+    <Hub
+      save={save}
+      derived={derived}
+      toasts={toasts}
+      onDismissToasts={() => setToasts([])}
+      onStartRun={startRun}
+      onStartEndless={startEndless}
+      soundOn={soundOn}
+      onToggleSound={handleToggleSound}
+      board={displayBoard}
+      onEquip={handleEquip}
+      onUnequip={handleUnequip}
+      onSell={handleSell}
+      onBuyChest={handleBuyChest}
+      onReset={handleReset}
+    />
+  );
+}
+
+function App() {
+  return (
+    <ErrorBoundary>
+      <GameApp />
+    </ErrorBoundary>
+  );
+}
+
+ReactDOM.createRoot(document.getElementById("root")).render(<App />);
+
+    </script>
+  </body>
+</html>
