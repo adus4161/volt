@@ -122,10 +122,11 @@ Check your Browserslist config to be sure that your targets are set up correctly
 /*! https://mths.be/cssesc v3.0.0 by @mathias */
 </script>
     <!-- Bulut puan tablosu (isteğe bağlı):
-         Firebase konsolundan projectId ve apiKey değerlerini aşağıya yazın.
+         Firebase konsolunda Realtime Database sayfasından (Data sekmesi üstünde
+         yazan) adresi kopyalayın ve aşağıya yazın.
          Boş bırakırsanız oyun tamamen yerel çalışır, skorlar tarayıcıda saklanır.
-         Örnek: window.VOLT_FIREBASE = { projectId: "volt-oyun", apiKey: "AIzaSy..." }; -->
-    <script>window.VOLT_FIREBASE = null;</script>
+         Örnek: window.VOLT_RTDB = "https://volt-oyun-default-rtdb.europe-west1.firebasedatabase.app"; -->
+    <script>window.VOLT_RTDB = "";</script>
   </head>
   <body class="bg-[#05010f] text-white">
     <div id="root"></div>
@@ -1466,30 +1467,25 @@ function sellItem(save, uid) {
   };
 }
 
-// --- bulut puan tablosu (Firebase Firestore arka ucu, isteğe bağlı) ---
+// --- bulut puan tablosu (Firebase Realtime Database arka ucu, isteğe bağlı) ---
 // index.html içinde:
-//   window.VOLT_FIREBASE = { projectId: "senin-projen", apiKey: "AIza..." };
+//   window.VOLT_RTDB = "https://proje-default-rtdb.bolge.firebasedatabase.app";
 // ayarlanmadıysa oyun tamamen yerel çalışır, tablo tarayıcıya kaydedilir.
-// Güvenlik Firestore kurallarıyla sunucu tarafında sağlanır:
-// PIN, SHA-256 özeti olarak saklanır ve kurallar karşılaştırır.
+// PIN, SHA-256 özeti olarak saklanır; doğrulamayı veritabanı kuralları
+// sunucu tarafında yapar: yanlış PIN ile yazma reddedilir, skor asla düşmez.
 
-function firebaseConfig() {
-  if (typeof window === "undefined") return null;
-  const cfg = window["VOLT_FIREBASE"];
-  if (!cfg || !cfg.projectId || !cfg.apiKey) return null;
-  return cfg;
+function rtdbUrl() {
+  if (typeof window === "undefined") return "";
+  const u = String(window["VOLT_RTDB"] || "");
+  return u.replace(/\/+$/, "");
 }
 function cloudEnabled() {
-  return !!firebaseConfig();
-}
-function restBase() {
-  const cfg = firebaseConfig();
-  return "https://firestore.googleapis.com/v1/projects/" + cfg.projectId + "/databases/(default)/documents";
+  return !!rtdbUrl();
 }
 
-// doküman kimliği olarak kullanılacak güvenli isim
-function cleanName(name) {
-  return String(name || "").trim().replace(/[\/\\]/g, "").slice(0, 14);
+// Realtime Database anahtarında yasak karakterler: . $ # [ ] /
+function cleanKey(name) {
+  return String(name || "").trim().replace(/[.$#\[\]\/]/g, "").slice(0, 14);
 }
 async function sha256Hex(text) {
   const buf = await crypto.subtle.digest("SHA-256", new TextEncoder().encode("volt:" + text));
@@ -1500,64 +1496,12 @@ async function sha256Hex(text) {
   }
   return hex;
 }
-function toDoc(entry) {
-  return {
-    fields: {
-      name: {
-        stringValue: entry.name
-      },
-      color: {
-        stringValue: entry.color || "#ff2bd6"
-      },
-      level: {
-        integerValue: Math.round(entry.level || 1)
-      },
-      sector: {
-        integerValue: Math.round(entry.sector || 1)
-      },
-      score: {
-        integerValue: Math.round(entry.score || 0)
-      },
-      bestEndless: {
-        integerValue: Math.round(entry.bestEndless || 0)
-      },
-      bestCombo: {
-        integerValue: Math.round(entry.bestCombo || 0)
-      },
-      champion: {
-        booleanValue: !!entry.champion
-      },
-      pinHash: {
-        stringValue: entry.pinHash
-      }
-    }
-  };
-}
-function fromDoc(doc) {
-  const f = doc && doc.fields ? doc.fields : {};
-  const num = v => {
-    const n = Number(v && (v.integerValue !== undefined ? v.integerValue : v.doubleValue));
-    return isNaN(n) ? 0 : n;
-  };
-  const str = (v, d) => v && v.stringValue !== undefined ? String(v.stringValue) : d;
-  return {
-    name: str(f.name, "?"),
-    color: str(f.color, "#ff2bd6"),
-    level: num(f.level) || 1,
-    sector: num(f.sector) || 1,
-    score: num(f.score),
-    bestEndless: num(f.bestEndless),
-    bestCombo: num(f.bestCombo),
-    champion: !!(f.champion && f.champion.booleanValue),
-    pinHash: str(f.pinHash, "")
-  };
-}
 async function cloudSubmit(entry) {
   if (!cloudEnabled()) return null;
   try {
-    const name = cleanName(entry.name);
+    const key = cleanKey(entry.name);
     const pin = String(entry.pin || "").trim();
-    if (!name) return {
+    if (!key) return {
       ok: false,
       error: "isim gerekli"
     };
@@ -1569,45 +1513,50 @@ async function cloudSubmit(entry) {
     }
     if (typeof crypto === "undefined" || !crypto.subtle) return null;
     const pinHash = await sha256Hex(pin);
-    const cfg = firebaseConfig();
-    const url = restBase() + "/scores/" + encodeURIComponent(name) + "?key=" + cfg.apiKey;
+    const base = rtdbUrl() + "/scores/" + encodeURIComponent(key) + ".json";
     // mevcut kayıt: PIN ve skor karşılaştırması
     let existing = null;
-    const getRes = await fetch(url);
+    const getRes = await fetch(base);
     if (getRes.ok) {
-      existing = fromDoc(await getRes.json());
+      existing = await getRes.json();
     }
-    if (existing) {
-      if (existing.pinHash !== pinHash) {
+    const rec = {
+      name: key,
+      color: entry.color || "#ff2bd6",
+      level: Math.round(entry.level || 1),
+      sector: Math.round(entry.sector || 1),
+      score: Math.round(entry.score || 0),
+      bestEndless: Math.round(entry.bestEndless || 0),
+      bestCombo: Math.round(entry.bestCombo || 0),
+      champion: !!entry.champion,
+      pinHash: pinHash
+    };
+    if (existing && typeof existing === "object") {
+      if (String(existing.pinHash || "") !== pinHash) {
         return {
           ok: false,
           error: "bu isim başka bir PIN ile kayıtlı"
         };
       }
-      if ((entry.score || 0) < existing.score) {
+      if (rec.score < Number(existing.score || 0)) {
         return {
           ok: true
-        }; // düşük skor yazılmaz, tablo korunur
+        }; // düşük skor yazılmaz, kurallar da engeller
       }
     }
-    const res = await fetch(url, {
-      method: "PATCH",
+    const res = await fetch(base, {
+      method: "PUT",
       headers: {
         "Content-Type": "application/json"
       },
-      body: JSON.stringify(toDoc({
-        ...entry,
-        name,
-        pinHash
-      }))
+      body: JSON.stringify(rec)
     });
-    if (res.status === 403) {
+    if (!res.ok) {
       return {
         ok: false,
-        error: "bu isim başka bir PIN ile kayıtlı"
+        error: "sunucu reddetti: isim/PIN uyuşmuyor"
       };
     }
-    if (!res.ok) return null;
     return {
       ok: true
     };
@@ -1618,13 +1567,26 @@ async function cloudSubmit(entry) {
 async function cloudFetchBoard() {
   if (!cloudEnabled()) return null;
   try {
-    const cfg = firebaseConfig();
-    const url = restBase() + "/scores?orderBy=score%20desc&pageSize=50&key=" + cfg.apiKey;
-    const res = await fetch(url);
+    const res = await fetch(rtdbUrl() + "/scores.json");
     if (!res.ok) return null;
     const data = await res.json();
-    const docs = Array.isArray(data.documents) ? data.documents : [];
-    return docs.map(fromDoc).sort((a, b) => (b.score || 0) - (a.score || 0));
+    if (!data || typeof data !== "object" || Array.isArray(data)) return [];
+    const list = Object.keys(data).map(function (k) {
+      const e = data[k] || {};
+      return {
+        name: String(e.name || k),
+        color: String(e.color || "#ff2bd6"),
+        level: Number(e.level) || 1,
+        sector: Number(e.sector) || 1,
+        score: Number(e.score) || 0,
+        bestEndless: Number(e.bestEndless) || 0,
+        bestCombo: Number(e.bestCombo) || 0,
+        champion: e.champion === true
+      };
+    });
+    return list.sort(function (a, b) {
+      return (b.score || 0) - (a.score || 0);
+    }).slice(0, 50);
   } catch (err) {
     return null;
   }
@@ -1764,7 +1726,7 @@ function LoginScreen({
     className: "mt-6 w-full rounded-lg border border-[#ff2bd6]/60 bg-[#ff2bd6]/15 py-3 font-mono text-sm font-bold tracking-widest text-[#ff2bd6] hover:bg-[#ff2bd6]/30"
   }, "\u26A1 KO\u015EMAYA BA\u015ELA"), /*#__PURE__*/React.createElement("div", {
     className: "mt-5 space-y-1.5 border-t border-white/10 pt-4 font-mono text-[10px] leading-relaxed text-white/40"
-  }, /*#__PURE__*/React.createElement("p", null, "\u2192 Z\u0131pla, ko\u015F, at\u0131l; droneleri, hayaletleri ve bal\xE7\u0131klar\u0131 ez."), /*#__PURE__*/React.createElement("p", null, "\u2192 K\xFCreleri topla: volt biriktir, par\xE7a al, s\u0131ralamada y\xFCksel."), /*#__PURE__*/React.createElement("p", null, "\u2192 30 sekt\xF6r hikayesi: her 5. sekt\xF6rde Muhaf\u0131z, her 10. sekt\xF6rde BOSS bekler."), /*#__PURE__*/React.createElement("p", null, "\u2192 Herkes kendi ad\u0131yla oynar: ad\u0131n\u0131 ve PIN gir, puan\u0131n\u0131 bulut tablosunda g\xF6ster."), /*#__PURE__*/React.createElement("p", null, "\u2192", " ", cloudEnabled() ? "☁ bulut puan tablosu AKTİF: tüm oyuncular birbirinin puanını görür." : "bulut tablosu kapalı: sıralama yalnızca bu tarayıcıda. site sahibi index.html içindeki VOLT_FIREBASE ayarını yaparsa herkes birbirini görür.")))));
+  }, /*#__PURE__*/React.createElement("p", null, "\u2192 Z\u0131pla, ko\u015F, at\u0131l; droneleri, hayaletleri ve bal\xE7\u0131klar\u0131 ez."), /*#__PURE__*/React.createElement("p", null, "\u2192 K\xFCreleri topla: volt biriktir, par\xE7a al, s\u0131ralamada y\xFCksel."), /*#__PURE__*/React.createElement("p", null, "\u2192 30 sekt\xF6r hikayesi: her 5. sekt\xF6rde Muhaf\u0131z, her 10. sekt\xF6rde BOSS bekler."), /*#__PURE__*/React.createElement("p", null, "\u2192 Herkes kendi ad\u0131yla oynar: ad\u0131n\u0131 ve PIN gir, puan\u0131n\u0131 bulut tablosunda g\xF6ster."), /*#__PURE__*/React.createElement("p", null, "\u2192", " ", cloudEnabled() ? "☁ bulut puan tablosu AKTİF: tüm oyuncular birbirinin puanını görür." : "bulut tablosu kapalı: sıralama yalnızca bu tarayıcıda. site sahibi index.html içindeki VOLT_RTDB ayarını yaparsa herkes birbirini görür.")))));
 }
 function Stickman({
   color,
